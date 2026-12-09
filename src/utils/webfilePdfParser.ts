@@ -1,4 +1,4 @@
-import * as pdfjsLib from 'pdfjs-dist';
+﻿import * as pdfjsLib from 'pdfjs-dist';
 import { FieldMap, TSProfile } from '../types/profile';
 import {
   ensurePdfWorkerConfigured,
@@ -1013,14 +1013,64 @@ export async function tryParseWebfilePdfLocally(
             continue;
           }
           if (firstCellClean === 'address' && row.cells.length >= 2) {
-            assignIfEmpty(fm, 'add1ofsponsor_ind', row.cells[1].text);
-            if (row.cells[2]) assignIfEmpty(fm, 'add1ofsponsor_msn', row.cells[2].text);
+            // Store as first address line; continuation rows may appear before/after this row in PDF coords.
+            const pushRefLine = (side: 'ind' | 'msn', text: string) => {
+              const t = cleanValue(text);
+              if (!t) return;
+              const key = `_ref_${side}_lines` as const;
+              (fm as any)[key] = ((fm as any)[key] ? `${(fm as any)[key]}\n` : '') + t;
+            };
+            pushRefLine('ind', row.cells[1].text);
+            if (row.cells[2]) pushRefLine('msn', row.cells[2].text);
             continue;
           }
           if (/^phone(?:\s*number)?/i.test(firstCellClean) && row.cells.length >= 2) {
             assignIfEmpty(fm, 'phoneofsponsor_ind', row.cells[1].text);
             if (row.cells[2]) assignIfEmpty(fm, 'phoneofsponsor_msn', row.cells[2].text);
             continue;
+          }
+
+          // Continuation lines for the reference address block (multi-line addresses).
+          // Rows here have no "Name/Address/Phone" label; they carry India and/or Bangladesh address fragments.
+          const isRefContinuation =
+            firstCellClean !== 'name' &&
+            !/^address\b/.test(firstCellClean) &&
+            !/^phone/.test(firstCellClean) &&
+            !/^in india\b/.test(firstCellClean) &&
+            !/^in bangladesh\b/.test(firstCellClean) &&
+            !detectSectionFromText(rowJoined);
+
+          if (isRefContinuation) {
+            const pushRefLine = (side: 'ind' | 'msn', text: string) => {
+              const t = cleanValue(text);
+              if (!t) return;
+              const key = `_ref_${side}_lines` as const;
+              (fm as any)[key] = ((fm as any)[key] ? `${(fm as any)[key]}\n` : '') + t;
+            };
+
+            if (row.cells.length === 1) {
+              const only = row.cells[0];
+              // Decide column by x position (India column starts ~150, Bangladesh ~290/300)
+              if (only.xStart < row.pageWidth * 0.42) {
+                pushRefLine('ind', only.text);
+              } else {
+                pushRefLine('msn', only.text);
+              }
+              continue;
+            }
+
+            if (row.cells.length >= 2) {
+              // Typical: [India continuation] [Bangladesh continuation]
+              // But be defensive: if first cell is far right it's actually BD only.
+              if (row.cells[0].xStart >= row.pageWidth * 0.42) {
+                pushRefLine('msn', row.cells[0].text);
+                if (row.cells[1]) pushRefLine('msn', row.cells[1].text);
+              } else {
+                pushRefLine('ind', row.cells[0].text);
+                if (row.cells[1]) pushRefLine('msn', row.cells[1].text);
+              }
+              continue;
+            }
           }
         }
 
@@ -1256,6 +1306,87 @@ export async function tryParseWebfilePdfLocally(
         }
       }
 
+      // Materialize multi-line reference address continuations captured during row parsing.
+      const refIndLines = (((fm as any)._ref_ind_lines as string) || '')
+        .split('\n')
+        .map((s) => cleanValue(s))
+        .filter(Boolean);
+      const refMsnLines = (((fm as any)._ref_msn_lines as string) || '')
+        .split('\n')
+        .map((s) => cleanValue(s))
+        .filter(Boolean);
+      delete (fm as any)._ref_ind_lines;
+      delete (fm as any)._ref_msn_lines;
+
+      const joinLines = (parts: string[]) => parts.join(', ').replace(/\s+,/g, ',').replace(/,\s*,/g, ',').trim();
+
+      if (refIndLines.length > 0) {
+        // Preserve order as seen: address-row value first, then continuation rows in reading order.
+        const indAll = [fm.add1ofsponsor_ind, ...refIndLines].map((s) => cleanValue(s || '')).filter(Boolean);
+        const last = indAll[indAll.length - 1] || '';
+        const secondLast = indAll.length > 1 ? indAll[indAll.length - 2] : '';
+
+        // User rule for India reference: last line = state, second last = district.
+        // Infer state from last line first; infer district from second-last line first.
+        const stateInferred = inferIndianStateAndDistrictFromTexts(
+          [last, fm.add2ofsponsor_ind || '', ...indAll.slice().reverse()],
+          fm.stateofsponsor_ind
+        );
+        const districtInferred = inferIndianStateAndDistrictFromTexts(
+          [secondLast, last, fm.add2ofsponsor_ind || '', fm.add1ofsponsor_ind || ''],
+          stateInferred.state || fm.stateofsponsor_ind
+        );
+
+        const resolvedState = stateInferred.state || fm.stateofsponsor_ind || cleanValue(last);
+        const resolvedDistrict = districtInferred.district || fm.districtofsponsor_ind || cleanValue(secondLast);
+        if (resolvedState) fm.stateofsponsor_ind = resolvedState;
+        if (resolvedDistrict) fm.districtofsponsor_ind = resolvedDistrict;
+
+        // Split address lines into Address 1 / Address 2 for the form.
+        // Keep street/area in Address 1; keep the city/district line in Address 2 when possible.
+        if (indAll.length >= 3) {
+          fm.add1ofsponsor_ind = joinLines(indAll.slice(0, -2));
+          fm.add2ofsponsor_ind = cleanValue(indAll[indAll.length - 2]);
+        } else if (indAll.length === 2) {
+          fm.add1ofsponsor_ind = cleanValue(indAll[0]);
+          fm.add2ofsponsor_ind = cleanValue(indAll[1]);
+        } else {
+          fm.add1ofsponsor_ind = joinLines(indAll);
+        }
+      } else if (fm.add1ofsponsor_ind) {
+        // Even without continuation rows, try to infer missing state/district from address text.
+        const inferredInd = inferIndianStateAndDistrictFromTexts(
+          [fm.add2ofsponsor_ind || '', fm.add1ofsponsor_ind],
+          fm.stateofsponsor_ind
+        );
+        if (!fm.stateofsponsor_ind && inferredInd.state) fm.stateofsponsor_ind = inferredInd.state;
+        if (!fm.districtofsponsor_ind && inferredInd.district) fm.districtofsponsor_ind = inferredInd.district;
+      }
+
+      if (refMsnLines.length > 0) {
+        const msnAll = [fm.add1ofsponsor_msn, ...refMsnLines].filter(Boolean) as string[];
+        // For Bangladesh reference, keep Address 1 as the first line(s) and Address 2 as the last line (often city/postal).
+        if (msnAll.length > 1) {
+          fm.add1ofsponsor_msn = cleanValue(msnAll[0]);
+          const rest = msnAll.slice(1).map(cleanValue).filter(Boolean);
+          if (rest.length > 0) {
+            // if last looks like a postal/city line, store as add2; otherwise join into add1
+            const last = rest[rest.length - 1];
+            const lastLooksLikeCityPostal = /\b\d{4,}\b/.test(last) || /^[A-Z\s-]+$/i.test(last);
+            if (lastLooksLikeCityPostal) {
+              const mid = rest.slice(0, -1);
+              if (mid.length) fm.add1ofsponsor_msn = joinLines([fm.add1ofsponsor_msn, ...mid]);
+              if (!fm.add2ofsponsor_msn) fm.add2ofsponsor_msn = last;
+              else fm.add2ofsponsor_msn = joinLines([fm.add2ofsponsor_msn, last]);
+            } else {
+              fm.add1ofsponsor_msn = joinLines([fm.add1ofsponsor_msn, ...rest]);
+            }
+          }
+        } else {
+          fm.add1ofsponsor_msn = joinLines(msnAll);
+        }
+      }
+
       // Fill any remaining fields from full document text
       extractWebfileFromRawText(rawText, fm);
 
@@ -1352,7 +1483,7 @@ export async function tryParseWebfilePdfLocally(
       }
 
       // Extract the original portrait photo directly from the already-loaded PDF
-      // (no 2×2 normalization; that happens only when uploading to the portal).
+      // (no 2Ã—2 normalization; that happens only when uploading to the portal).
       const photoDataUrl = await extractOriginalPhotoFromLoadedPdf(pdf, undefined);
 
       let pdfDataUrl: string | undefined;
@@ -1387,3 +1518,5 @@ export async function tryParseWebfilePdfLocally(
     await loadingTask.destroy();
   }
 }
+
+
