@@ -1,3 +1,4 @@
+import { PASSPORT_AI_ENABLED } from './buildFlags';
 import {
   createEmptyFieldMap,
   createEmptyProfile,
@@ -9,6 +10,7 @@ import {
   canonicalizeIndianState,
   derivePlaceOfStayFromFieldMap,
   inferIndianStateAndDistrictFromTexts,
+  stripTrailingIndianLocation,
 } from './placeOfStay';
 import {
   DEFAULT_GEMINI_MODEL,
@@ -279,9 +281,15 @@ STRICT RULES:
 10. For Yes/No flags ("other_passport", "grandparent_pakistan", "visited_india_before", "visa_refused_before", "military_organization", "saarc_flag"), output ONLY "YES", "NO", or "" (use "" when the document does NOT state or check an answer). If "Have You Ever visited India ?" is YES or if old visa number/date/city is printed, ALWAYS set "visited_india_before" to "YES".
 11. Use the MRZ lines at the bottom of a passport page to double-check surname, givenName, passport_no, dob, gender, and passport_expiry_date.
 12. Do NOT hallucinate unprinted fields; leave unknown fields as "".
-13. Place of Stay / Hotel ("place_of_stay1", "pos_address1", "pos_state_id1", "pos_dist_id1", "pos_email1", "pos_phone1"): Extract from "Address at Place of Stay/Hotel" if printed. If the PDF only prints "Reference in India" ("nameofsponsor_ind", "add1ofsponsor_ind", "add2ofsponsor_ind", "stateofsponsor_ind", "districtofsponsor_ind", "phoneofsponsor_ind") or India Hospital/Hotel details, ALSO auto-populate "place_of_stay1" (max 50 chars), "pos_address1" (max 50 chars), "pos_state_id1" (Indian State uppercase, inferred from the address/city if needed), "pos_dist_id1" (Indian District uppercase, inferred from address/city if needed), "pos_phone1" (max 15 chars), and "pos_email1" from Reference in India (or India Hospital).
+13. Place of Stay / Hotel ("place_of_stay1", "pos_address1", "pos_state_id1", "pos_dist_id1", "pos_email1", "pos_phone1"): Extract from "Address at Place of Stay/Hotel" if printed. When it is printed, use ONLY that block's own values (leave its missing phone/email blank; never mix in the reference's). If NO stay/hotel is printed and the PDF only prints "Reference in India" ("nameofsponsor_ind", "add1ofsponsor_ind", "add2ofsponsor_ind", "stateofsponsor_ind", "districtofsponsor_ind", "phoneofsponsor_ind") or India Hospital/Hotel details, ALSO auto-populate "place_of_stay1" (max 50 chars), "pos_address1" (max 50 chars), "pos_state_id1" (Indian State uppercase, inferred from the address/city if needed), "pos_dist_id1" (Indian District uppercase, inferred from address/city if needed), "pos_phone1" (max 15 chars), and "pos_email1" from Reference in India (or India Hospital).
 14. "photoBox": Locate the rectangular applicant portrait headshot photo printed on the document (in Webfile PDFs, typically in the top-right box; in Passport bio-data images, the printed face portrait). Return normalized 0-1000 coordinates {"page": 1, "ymin": 0, "xmin": 0, "ymax": 0, "xmax": 0} tightly enclosing ONLY the portrait photo itself (exclude table borders and surrounding text). Return null if no portrait photo is visible.
 15. Business Visa Company in India ("business_company_ind", "business_address_ind", "business_phone_ind", "business_email_ind"): Extract from "Required Detail of BUSINESS VISA" ("Name of the Company in India/Street", "Address", "Phone", "Email"). If "nameofsponsor_ind" is unprinted, ALSO copy the company name, address, and phone into the Reference in India fields.
+
+16. "other_passport": the Webfile PDF prints this as "Any other Passport/Identity Certificate held". Output exactly the printed YES or NO. Fill "other_ppt_*" only when it is YES.
+17. "occ_flag": read the heading "G. Profession/Occupation Details : of ...". Output "FATHER", "MOTHER" or "SPOUSE" when it is printed after "of"; output "" when nothing is printed there.
+18. "add2ofsponsor_ind": the Webfile PDF appends the district and state to the end of the Reference in India address. Put them ONLY in "districtofsponsor_ind" and "stateofsponsor_ind", never in "add2ofsponsor_ind".
+19. "Required Detail of MEDICAL VISA": rows "Hospital Name", "Address", "Doctor Name", "Phone/Fax", "Email ID" are the hospital in INDIA ("hsptNameInd", "hsptAddInd", "docNameInd", "phInd", "emailInd"). Rows starting with "Residence" are the home hospital ("hsptNameMsn", "hsptAddMsn", "docNameMsn", "phMsn", "emailMsn"). "Medical Certificate No" is "medical_cert_no" and "Nature of Illness" is "illness".
+20. Medical attendant (M2) Webfiles print the patient under "Required Detail of MEDICAL VISA" as "Dependency Name", "Dependency Date of Birth", "Dependency Nationality", "Dependency Passport No" and "Dependency Application Id". Map them to "dependent_name", "dependent_dob", "dependent_nationality", "dependent_pptno" and "dependent_applicationid". If they are printed and no purpose is printed, output "M2" for "purpose".
 
 Return ONLY valid JSON matching this exact structure:
 {
@@ -713,6 +721,13 @@ export function sanitizeExtractedPartial(
     }
   }
 
+  // State & District have their own dropdowns, so keep them out of Address Line 2
+  fm.add2ofsponsor_ind = stripTrailingIndianLocation(
+    fm.add2ofsponsor_ind,
+    fm.stateofsponsor_ind,
+    fm.districtofsponsor_ind
+  );
+
   // Derive Section H (Address at Place of Stay/Hotel) from Reference in India / Hotel / Hospital
   const derivedStay = derivePlaceOfStayFromFieldMap(fm);
   if (!fm.place_of_stay1 && derivedStay.place_of_stay1) {
@@ -1046,6 +1061,12 @@ export async function extractProfileFromMedia(
     if (localPartial) {
       return localPartial;
     }
+  }
+
+  if (!PASSPORT_AI_ENABLED) {
+    throw new Error(
+      'This file could not be read. Upload the original BGD Webfile PDF downloaded from the visa website, not a scan or photo.'
+    );
   }
 
   const cleanKey = apiKey.trim();

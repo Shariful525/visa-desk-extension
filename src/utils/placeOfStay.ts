@@ -466,6 +466,136 @@ export function canonicalizeIndianDistrict(raw: string): string {
   return DISTRICT_ALIASES[up] ?? up;
 }
 
+/** Multi-word portal district names, so "... SALT LAKE NORTH 24 PARGANAS" splits correctly. */
+const MULTI_WORD_DISTRICTS = [
+  'NORTH 24 PARGANAS', 'SOUTH 24 PARGANAS', 'NORTH TWENTY FOUR PARGANAS',
+  'SOUTH TWENTY FOUR PARGANAS', 'UTTAR DINAJPUR', 'DAKSHIN DINAJPUR',
+  'PURBA MEDINIPUR', 'PASCHIM MEDINIPUR', 'EAST MIDNAPORE', 'WEST MIDNAPORE',
+  'PURBA BARDHAMAN', 'PASCHIM BARDHAMAN', 'NEW DELHI', 'CENTRAL DELHI',
+  'NORTH DELHI', 'SOUTH DELHI', 'EAST DELHI', 'WEST DELHI', 'NORTH EAST DELHI',
+  'NORTH WEST DELHI', 'SOUTH EAST DELHI', 'SOUTH WEST DELHI', 'BANGALORE URBAN',
+  'BANGALORE RURAL', 'UTTARA KANNADA', 'DAKSHINA KANNADA', 'MUMBAI SUBURBAN',
+  'MUMBAI CITY', 'NAVI MUMBAI', 'NORTH GOA', 'SOUTH GOA', 'NORTH TRIPURA',
+  'SOUTH TRIPURA', 'WEST TRIPURA', 'EAST KHASI HILLS', 'WEST KHASI HILLS',
+  'EAST GARO HILLS', 'WEST GARO HILLS', 'SOUTH GARO HILLS', 'JAINTIA HILLS',
+  'KAMRUP METROPOLITAN', 'KARBI ANGLONG', 'DIMA HASAO', 'EAST SIKKIM',
+  'WEST SIKKIM', 'NORTH SIKKIM', 'SOUTH SIKKIM', 'GAUTAM BUDDHA NAGAR',
+  'KANPUR NAGAR', 'KANPUR DEHAT', 'LAKHIMPUR KHERI', 'RAE BARELI', 'EAST GODAVARI',
+  'WEST GODAVARI', 'SRI GANGANAGAR', 'SAWAI MADHOPUR', 'EAST SINGHBHUM',
+  'WEST SINGHBHUM', 'EAST CHAMPARAN', 'WEST CHAMPARAN', 'THE NILGIRIS',
+  'EASTERN WEST KHASI HILLS DISTRICT', 'PURBA CHAMPARAN', 'PASHCHIM CHAMPARAN', 'KOCH BIHAR', 'COOCH BEHAR',
+];
+
+const KNOWN_DISTRICTS = new Set<string>([
+  ...MULTI_WORD_DISTRICTS,
+  ...Object.keys(DISTRICT_ALIASES),
+  ...Object.values(DISTRICT_ALIASES),
+  ...INDIA_CITY_HUB_HINTS.map((h) => h.district),
+]);
+
+/** Towns that map to a differently named district: real address text, never stripped. */
+const TOWN_ALIASES = new Set([
+  'SILIGURI', 'BAGDOGRA', 'KURSEONG', 'MANGALORE', 'MANGALURU', 'NOIDA',
+  'GREATER NOIDA', 'GUWAHATI', 'DISPUR', 'AGARTALA', 'SHILLONG', 'BHUBANESWAR',
+  'BHUBANESHWAR', 'KOCHI', 'COCHIN', 'SECUNDERABAD',
+]);
+
+const STATE_SUFFIXES = [
+  ...INDIAN_PORTAL_STATES,
+  ...Object.keys(STATE_ALIASES).filter((a) => a.length >= 4),
+].sort((a, b) => b.length - a.length);
+
+const trimAddressEnd = (text: string): string => text.replace(/[\s,.;:-]+$/, '');
+
+/** Removes `suffix` from the end of `text` on a word boundary, or returns null. */
+function dropSuffix(text: string, suffix: string): string | null {
+  if (!suffix || !text.endsWith(suffix)) return null;
+  const rest = text.slice(0, -suffix.length);
+  return rest === '' || /[\s,.;:/-]$/.test(rest) ? trimAddressEnd(rest) : null;
+}
+
+/**
+ * Drops every trailing district / state / "INDIA" from an address line; the visa
+ * form has separate State and District dropdowns for them.
+ */
+export function stripTrailingIndianLocation(
+  raw: string,
+  stateRaw: string,
+  districtRaw: string
+): string {
+  const original = normalizeSpacesUpper(raw);
+  const state = canonicalizeIndianState(stateRaw);
+  const district = canonicalizeIndianDistrict(districtRaw);
+  if (!original || (!state && !district)) return original;
+
+  let text = trimAddressEnd(original);
+  let removed = false;
+  for (;;) {
+    let next = dropSuffix(text, 'INDIA');
+    if (next === null && state) {
+      for (const suffix of STATE_SUFFIXES) {
+        if (canonicalizeIndianState(suffix) !== state) continue;
+        next = dropSuffix(text, suffix);
+        if (next !== null) break;
+      }
+    }
+    if (next === null && district) {
+      for (const suffix of new Set([district, ...KNOWN_DISTRICTS])) {
+        if (TOWN_ALIASES.has(suffix)) continue;
+        if (canonicalizeIndianDistrict(suffix) !== district) continue;
+        next = dropSuffix(text, suffix);
+        if (next !== null) break;
+      }
+    }
+    if (next === null) return removed ? text : original;
+    text = next;
+    removed = true;
+  }
+}
+
+/**
+ * Splits a Webfile "Address 2" that ends in "<DISTRICT> <STATE>" (as printed by the
+ * portal) into the clean address text plus its district and state.
+ */
+export function splitTrailingIndianLocation(raw: string): {
+  text: string;
+  state: string;
+  district: string;
+} {
+  const original = normalizeSpacesUpper(raw);
+  const text = trimAddressEnd(original);
+
+  let state = '';
+  let rest = text;
+  for (const suffix of STATE_SUFFIXES) {
+    const dropped = dropSuffix(text, suffix);
+    if (dropped !== null) {
+      state = canonicalizeIndianState(suffix);
+      rest = dropped;
+      break;
+    }
+  }
+  if (!state) return { text: original, state: '', district: '' };
+
+  const words = rest.split(' ').filter(Boolean);
+  let district = '';
+  for (let n = Math.min(5, words.length); n >= 1 && !district; n -= 1) {
+    const tail = words.slice(-n).join(' ').replace(/^.*,/, '').trim();
+    if (KNOWN_DISTRICTS.has(tail)) district = tail;
+  }
+  // Unlisted single-word district: the portal always prints it right before the state.
+  const lastWord = words[words.length - 1] ?? '';
+  if (!district && /^[A-Z]{3,}$/.test(lastWord) && !/^(?:ROAD|STREET|LANE|MARKET|NAGAR|INDIA)$/.test(lastWord)) {
+    district = lastWord;
+  }
+
+  return {
+    text: stripTrailingIndianLocation(original, state, district),
+    state,
+    district: canonicalizeIndianDistrict(district),
+  };
+}
+
 /**
  * Scans Reference in India / Hospital / Address strings in priority order
  * to infer an Indian `{ state, district }` when explicit fields are missing.
@@ -553,16 +683,32 @@ export interface DerivedPlaceOfStay {
 
 /**
  * Resolves the last-step "Address at Place of Stay/Hotel" fields from an applicant's
- * `FieldMap`. Uses explicit `place_of_stay1` / `pos_*` values first, then falls back
- * to `hotel_*`, "Reference in India" (`nameofsponsor_ind` / `add*ofsponsor_ind` /
+ * `FieldMap`. A stay/hotel that is present (`place_of_stay1` / `pos_*` / `hotel_*`) is
+ * used on its own, so a hotel never gets the reference's phone or address, unless it is
+ * the same place. Only when there is none does it fall back to "Reference in India" (`nameofsponsor_ind` / `add*ofsponsor_ind` /
  * `stateofsponsor_ind` / `districtofsponsor_ind` / `phoneofsponsor_ind`), and finally
  * India Medical Hospital (`hsptNameInd` / `hsptAddInd` / `phInd` / `emailInd`).
  */
 export function derivePlaceOfStayFromFieldMap(
   fm: Partial<FieldMap>
 ): DerivedPlaceOfStay {
-  const s = (k: keyof FieldMap): string =>
-    typeof fm[k] === 'string' ? (fm[k] as string).trim() : '';
+  const compactName = (v: unknown): string =>
+    typeof v === 'string' ? v.toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
+  const stayName = compactName(fm.place_of_stay1) || compactName(fm.hotel_name);
+  const hasOwnStay = Boolean(
+    stayName || compactName(fm.pos_address1) || compactName(fm.hotel_address)
+  );
+  const mayUse = (name: unknown): boolean =>
+    !hasOwnStay || (stayName !== '' && stayName === compactName(name));
+  const useReference = mayUse(fm.nameofsponsor_ind);
+  const useHospital = mayUse(fm.hsptNameInd);
+
+  const s = (k: keyof FieldMap): string => {
+    if (!useReference && k.endsWith('ofsponsor_ind')) return '';
+    if (!useHospital && /^(?:hsptNameInd|hsptAddInd|phInd|emailInd)$/.test(k)) return '';
+    if (hasOwnStay && k.startsWith('places_visited')) return '';
+    return typeof fm[k] === 'string' ? (fm[k] as string).trim() : '';
+  };
 
   const refIndAddressCombined = joinDistinctAddressParts([
     s('add1ofsponsor_ind'),

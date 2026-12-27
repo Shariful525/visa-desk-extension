@@ -15,6 +15,7 @@ import {
   User,
   Zap,
 } from 'lucide-react';
+import { PASSPORT_AI_ENABLED } from '../../utils/buildFlags';
 import {
   AutofillResult,
   createEmptyProfile,
@@ -266,7 +267,7 @@ export const ProfilesTab: React.FC<ProfilesTabProps> = ({
     <div className="flex flex-col gap-3">
       {/* Separated BGD & Passport Quick Upload */}
       <div className="rounded-sm border border-slate-200 bg-white p-2.5 shadow-xs">
-        <div className="grid grid-cols-2 gap-2">
+        <div className={PASSPORT_AI_ENABLED ? 'grid grid-cols-2 gap-2' : 'grid gap-2'}>
           {/* BGD Webfile Upload */}
           <div
             data-upload-card="bgd"
@@ -316,6 +317,7 @@ export const ProfilesTab: React.FC<ProfilesTabProps> = ({
           </div>
 
           {/* Passport Upload */}
+          {PASSPORT_AI_ENABLED && (
           <div
             data-upload-card="passport"
             onDragOver={(e) => {
@@ -366,6 +368,7 @@ export const ProfilesTab: React.FC<ProfilesTabProps> = ({
               </p>
             </div>
           </div>
+          )}
         </div>
 
         {activeProfile && (

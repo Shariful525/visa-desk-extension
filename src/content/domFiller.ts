@@ -20,6 +20,7 @@ import {
   derivePlaceOfStayFromFieldMap,
   formatPortalPhone,
   inferIndianStateAndDistrictFromTexts,
+  stripTrailingIndianLocation,
 } from '../utils/placeOfStay';
 import {
   getBgdIds,
@@ -28,7 +29,12 @@ import {
   saveBgdId,
   saveTempAppId,
 } from '../utils/storage';
-import { findVisitingPurpose } from '../utils/visitingPurposes';
+import {
+  findVisitingPurpose,
+  hasPurposeCode,
+  resolveProfilePurpose,
+  VisitingPurposeOption,
+} from '../utils/visitingPurposes';
 import {
   FieldSelectorConfig,
   FORM_SELECTORS,
@@ -438,6 +444,165 @@ export function findContextualField(regex: RegExp): HTMLElement | null {
   return null;
 }
 
+/**
+ * Label patterns for the visa-type specific "#visa_serreq_id_*" inputs on Step 4.
+ * The printed label decides which box is which; numeric IDs are only a fallback.
+ */
+const SERVICE_FIELD_LABELS: Record<string, RegExp> = {
+  medical_cert_no: /^medical certificate/,
+  hsptNameMsn: /^residence hospital name/,
+  hsptAddMsn: /^residence (?:hospital )?address/,
+  docNameMsn: /^residence doctor/,
+  phMsn: /^residence (?:hospital )?phone/,
+  emailMsn: /^residence (?:hospital )?e-?mail/,
+  hsptNameInd: /^hospital name/,
+  hsptAddInd: /^(?:hospital )?address/,
+  docNameInd: /^doctor/,
+  phInd: /^(?:hospital )?phone/,
+  emailInd: /^(?:hospital )?e-?mail/,
+  illness: /^nature of illness/,
+};
+
+function readServiceFieldLabel(el: HTMLElement): string {
+  const clean = (text: string | null | undefined): string =>
+    (text ?? '').replace(/[*:]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+
+  const own = el.id
+    ? clean(document.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.textContent)
+    : '';
+  if (own) return own;
+
+  // Nearest text before the input: previous siblings, then the parent's, etc.
+  let node: HTMLElement | null = el;
+  for (let depth = 0; node && depth < 4; depth += 1) {
+    for (let prev = node.previousElementSibling; prev; prev = prev.previousElementSibling) {
+      if (prev.querySelector('input:not([type="hidden"]), select, textarea')) break;
+      const text = clean(prev.textContent);
+      if (text) return text.slice(0, 120);
+    }
+    if (node.matches('tr, .row, .form-group')) break;
+    node = node.parentElement;
+  }
+  return '';
+}
+
+/**
+ * Finds a visa-type specific input. `undefined` = the page has no such inputs (use
+ * normal selectors); `null` = it has them, but none is this field, so skip it.
+ */
+function findServiceField(config: FieldSelectorConfig): HTMLElement | null | undefined {
+  const wanted = SERVICE_FIELD_LABELS[config.fieldKey];
+  if (!wanted) return undefined;
+  const inputs = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '[id^="visa_serreq_id_"], [name^="visa_serreq_id_"]'
+    )
+  ).filter((el) => el.matches('input:not([type="hidden"]), textarea, select'));
+  if (inputs.length === 0) return undefined;
+
+  const labelled = inputs.find((el) => wanted.test(readServiceFieldLabel(el)));
+  if (labelled) return labelled;
+
+  // Trust the numeric ID only when nothing on the page says it is another field
+  const byId = inputs.find((el) => config.selectors.some((s) => el.matches(s)));
+  return byId && !readServiceFieldLabel(byId) ? byId : null;
+}
+
+const DEPENDENT_BLOCK: Array<[string, RegExp]> = [
+  ['dependent_applicationid', /^application id/],
+  ['dependent_pptno', /^passport no/],
+  ['dependent_nationality', /^nationality/],
+  ['dependent_dob', /^date of birth/],
+  ['dependent_name', /^name$/],
+];
+
+/**
+ * Medical attendant (M2) patient box: Name, Date of Birth, Nationality, Passport No,
+ * Application Id. Those labels repeat elsewhere on the page ("Name" is also a reference
+ * field), so they only count as one consecutive block ending in "Application Id".
+ */
+function findDependentField(fieldKey: string): HTMLElement | null {
+  if (!DEPENDENT_BLOCK.some(([key]) => key === fieldKey)) return null;
+  const controls = Array.from(
+    document.querySelectorAll<HTMLElement>('input, select, textarea')
+  ).filter(
+    (el) =>
+      !el.matches('[type="hidden"], [type="radio"], [type="checkbox"], [type="button"], [type="submit"], [type="image"]') &&
+      (el instanceof HTMLSelectElement ? isSelectOrChosenVisible(el) : isElementInteractable(el))
+  );
+  const labels = controls.map(readServiceFieldLabel);
+
+  for (let end = DEPENDENT_BLOCK.length - 1; end < controls.length; end += 1) {
+    if (!DEPENDENT_BLOCK.every(([, label], i) => label.test(labels[end - i]))) continue;
+    return controls[end - DEPENDENT_BLOCK.findIndex(([key]) => key === fieldKey)];
+  }
+  return null;
+}
+
+/**
+ * Finds the radio group that comes right after a printed question, in reading order,
+ * so it works whatever the inputs are called and however the page is laid out.
+ */
+function findRadioGroupByQuestion(question: RegExp): HTMLInputElement[] {
+  const matches = (el: Element): boolean =>
+    question.test((el.textContent ?? '').replace(/\s+/g, ' '));
+  const questionEl = Array.from(document.body.querySelectorAll('*')).find(
+    (el) =>
+      !el.matches('script, style, option') &&
+      matches(el) &&
+      !Array.from(el.children).some(matches)
+  );
+  if (!questionEl) return [];
+
+  const radios = Array.from(
+    document.querySelectorAll<HTMLInputElement>('input[type="radio"]')
+  );
+  const start = radios.findIndex(
+    (r) =>
+      questionEl.contains(r) ||
+      Boolean(questionEl.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING)
+  );
+  if (start < 0) return [];
+  const first = radios[start];
+  return first.name ? radios.filter((r) => r.name === first.name) : radios.slice(start, start + 2);
+}
+
+/** Short description of the page's radio buttons, shown when a question can't be answered. */
+function describeRadios(): string {
+  const found = Array.from(
+    document.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
+    (r) => `${r.name || '?'}#${r.id || '?'}=${r.value}`
+  );
+  return found.length > 0 ? found.slice(0, 12).join(', ') : 'none';
+}
+
+/**
+ * "Specify below occupation details of": the dropdown offering Father / Mother / Spouse
+ * that the portal reveals for HOUSE WIFE and similar occupations.
+ */
+function findOccupationOfSelect(requireLabel: boolean): HTMLSelectElement | null {
+  const candidates = Array.from(document.querySelectorAll('select')).filter((select) => {
+    const labels = Array.from(select.options, (o) => normalizeText(o.text));
+    const relations = ['father', 'mother', 'spouse'].filter((rel) =>
+      labels.some((label) => new RegExp(`\\b${rel}\\b`).test(label))
+    );
+    return isSelectOrChosenVisible(select) && relations.length >= 2;
+  });
+  const labelled = findContextualField(/occupation details of/i);
+  return (
+    candidates.find((select) => select === labelled) ??
+    (requireLabel ? null : (candidates[0] ?? null))
+  );
+}
+
+/** Option text next to a radio ("Yes" / "No"), from its label or the following text. */
+function readRadioOptionText(radio: HTMLInputElement): string {
+  const label =
+    (radio.id && document.querySelector(`label[for="${CSS.escape(radio.id)}"]`)) ||
+    radio.closest('label');
+  return normalizeText(label?.textContent || radio.nextSibling?.textContent || '');
+}
+
 function setNativeValue(
   el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
   value: string
@@ -744,6 +909,18 @@ function resolveSelectOptionValue(
   );
   if (directMatch) return directMatch.value;
 
+  // Same words, different spacing ("HOUSE WIFE" on the Webfile vs "HOUSEWIFE" on the page)
+  const compactTarget = looseTarget.replace(/ /g, '');
+  const spacingMatch =
+    compactTarget.length >= 4
+      ? options.find(
+          (opt) =>
+            !isPlaceholderLabel(opt.text) &&
+            normalizeLoose(opt.text).replace(/ /g, '') === compactTarget
+        )
+      : undefined;
+  if (spacingMatch) return spacingMatch.value;
+
   // 3. Alias value match
   for (const cand of candidates) {
     const ciVal = options.find(
@@ -993,17 +1170,10 @@ export async function fillVisitingPurpose(
 
     let matchedLi: HTMLElement | null = null;
 
-    // Match by code first (e.g. "(T1)", "(B1)"), then text, then index fallback
+    // Match by exact code first (e.g. "(T1)"), then text; position only when no code is known
     if (targetCode) {
       matchedLi =
-        listItems.find(
-          (li) =>
-            li.textContent?.includes(`(${targetCode})`) ||
-            li.textContent?.includes(`(${targetCode}X)`) ||
-            normalizeLoose(li.textContent ?? '').includes(
-              normalizeLoose(targetCode)
-            )
-        ) ?? null;
+        listItems.find((li) => hasPurposeCode(li.textContent ?? '', targetCode)) ?? null;
     }
 
     if (!matchedLi && targetText) {
@@ -1018,7 +1188,7 @@ export async function fillVisitingPurpose(
         }) ?? null;
     }
 
-    if (!matchedLi && targetIndex > 0) {
+    if (!matchedLi && !targetCode && targetIndex > 0) {
       matchedLi =
         listItems.find(
           (li) =>
@@ -1061,11 +1231,7 @@ export async function fillVisitingPurpose(
 
     if (targetCode) {
       matchedOption =
-        options.find(
-          (o) =>
-            o.text.includes(`(${targetCode})`) ||
-            o.text.includes(`(${targetCode}X)`)
-        ) ?? null;
+        options.find((o) => hasPurposeCode(o.text, targetCode)) ?? null;
     }
 
     if (!matchedOption && targetText) {
@@ -1084,7 +1250,7 @@ export async function fillVisitingPurpose(
         null;
     }
 
-    if (!matchedOption && targetIndex > 0 && selectEl.options[targetIndex]) {
+    if (!matchedOption && !targetCode && targetIndex > 0 && selectEl.options[targetIndex]) {
       matchedOption = selectEl.options[targetIndex];
     }
 
@@ -1169,10 +1335,13 @@ export async function fillSingleField(
     // Handle radio groups
     if (config.type === 'radio') {
       const elements = findAllElements(candidateSelectors);
-      const radios = elements.filter(
+      let radios = elements.filter(
         (el): el is HTMLInputElement =>
           el instanceof HTMLInputElement && el.type.toLowerCase() === 'radio'
       );
+      if (radios.length === 0 && config.fieldKey === 'other_passport') {
+        radios = findRadioGroupByQuestion(/any other (?:valid )?passport/i);
+      }
 
       if (radios.length > 0) {
         const desiredString =
@@ -1183,10 +1352,14 @@ export async function fillSingleField(
             : String(rawValue);
 
         const desiredNorm = normalizeText(desiredString);
-        const matched = radios.find((radio) => {
+        const byValue = radios.find((r) => normalizeText(r.value) === desiredNorm);
+        let matched = byValue ?? radios.find((radio) => {
           const valNorm = normalizeText(radio.value);
           if (valNorm === desiredNorm) return true;
-          const parentText = normalizeText(radio.parentElement?.textContent ?? '');
+          const parentText =
+            readRadioOptionText(radio) ||
+            normalizeText(radio.parentElement?.textContent ?? '');
+          if (parentText === desiredNorm) return true;
           if (desiredNorm === 'y' || desiredNorm === 'yes' || desiredNorm === 'true') {
             return (
               valNorm === 'y' ||
@@ -1208,6 +1381,13 @@ export async function fillSingleField(
           return false;
         });
 
+        // The form prints "Yes" then "No", so position settles unreadable values
+        if (config.fieldKey === 'other_passport' && !byValue && radios.length === 2) {
+          const values = radios.map((r) => normalizeText(r.value));
+          const readable = values.some((v) => /^(?:y|n|yes|no|true|false)$/.test(v));
+          if (!readable) matched = radios[desiredNorm === 'yes' ? 0 : 1];
+        }
+
         if (!matched) {
           return {
             label: config.label,
@@ -1228,14 +1408,42 @@ export async function fillSingleField(
           if (config.waitAfterMs && config.waitAfterMs > 0) {
             await sleep(config.waitAfterMs);
           }
+          // Some page scripts clear the choice while reacting to the click
+          if (!matched.checked && matched.isConnected) {
+            matched.checked = true;
+          }
         } else {
           flashIndicator(matched, 'rgba(16, 185, 129, 0.85)');
         }
         return { label: config.label, status: 'filled' };
       }
+      if (config.fieldKey === 'other_passport') {
+        return {
+          label: config.label,
+          status: 'error',
+          reason: `Yes/No buttons not found. Radios on page: ${describeRadios()}`,
+        };
+      }
     }
 
-    let el = findElement(candidateSelectors);
+    const hasCustomSelector = Boolean(customSelectors?.[config.fieldKey]?.selector?.trim());
+    const serviceField = hasCustomSelector ? undefined : findServiceField(config);
+    let el =
+      (hasCustomSelector ? null : findDependentField(config.fieldKey)) ??
+      (serviceField === undefined ? findElement(candidateSelectors) : serviceField);
+    if (config.fieldKey === 'occ_flag') {
+      // Revealed by the portal only after some occupations (e.g. HOUSE WIFE) are chosen
+      const started = Date.now();
+      while (Date.now() - started < 2500) {
+        el = findElement(candidateSelectors);
+        if (!(el instanceof HTMLSelectElement && isSelectOrChosenVisible(el))) {
+          // Give the labelled dropdown time to appear before accepting an unlabelled one
+          el = findOccupationOfSelect(Date.now() - started < 1500);
+        }
+        if (el) break;
+        await sleep(100);
+      }
+    }
     if (!el && config.fieldKey.startsWith('business_')) {
       el = findContextualBusinessField(config.fieldKey);
     }
@@ -1599,6 +1807,103 @@ function hasAnyMarker(markers: string[]): boolean {
   });
 }
 
+const isYesText = (text: string): boolean => /^(?:yes|y|true)$/.test(normalizeText(text));
+const isNoText = (text: string): boolean => /^(?:no|n|false)$/.test(normalizeText(text));
+
+interface YesNoGroup {
+  yes: HTMLInputElement;
+  no: HTMLInputElement;
+}
+
+/** Every visible Yes/No question on the page, whatever its inputs are called. */
+function findYesNoGroups(): YesNoGroup[] {
+  const byName = new Map<string, HTMLInputElement[]>();
+  for (const radio of document.querySelectorAll<HTMLInputElement>('input[type="radio"]')) {
+    if (!radio.name || !isElementInteractable(radio)) continue;
+    byName.set(radio.name, [...(byName.get(radio.name) ?? []), radio]);
+  }
+
+  const groups: YesNoGroup[] = [];
+  for (const radios of byName.values()) {
+    if (radios.length !== 2) continue;
+    const pick = (test: (text: string) => boolean, idWord: RegExp) =>
+      radios.find((r) => test(r.value)) ??
+      radios.find((r) => idWord.test(r.id)) ??
+      radios.find((r) => test(readRadioOptionText(r)));
+    const yes = pick(isYesText, /(?:^|[_-])yes(?:[_-]|$)/i);
+    const no = pick(isNoText, /(?:^|[_-])no(?:[_-]|$)/i);
+    if (yes && no && yes !== no) groups.push({ yes, no });
+  }
+  return groups;
+}
+
+/** The declaration tick box under the Step 5 questions. */
+function findDeclarationCheckbox(): HTMLInputElement | null {
+  const known = findElement([...PORTAL_HELPER_SELECTORS.verifyQuestions.selectors]);
+  if (known instanceof HTMLInputElement) return known;
+  const boxes = Array.from(
+    document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
+  ).filter(isElementInteractable);
+  return boxes.length === 1 ? (boxes[0] as HTMLInputElement) : null;
+}
+
+export interface AutoAnswerResult {
+  answered: number;
+  declarationTicked: boolean;
+  /** Set when a question needs the applicant's own answer, so nothing was declared. */
+  needsReview?: string;
+}
+
+/**
+ * Step 5: answers every question "No" and ticks the declaration without a button press.
+ * A question already answered "Yes" is never changed, and then the declaration is left
+ * for the applicant. The page is never submitted from here.
+ */
+export async function autoAnswerAdditionalQuestions(
+  profile: TSProfile
+): Promise<AutoAnswerResult | null> {
+  // The questions may be rendered shortly after the page itself
+  let groups = findYesNoGroups();
+  for (let i = 0; groups.length === 0 && i < 20; i += 1) {
+    await sleep(250);
+    groups = findYesNoGroups();
+  }
+  if (groups.length === 0) return null;
+
+  if (normalizeYesNoState(profile.fieldMap.visa_refused_before) === 'YES') {
+    return {
+      answered: 0,
+      declarationTicked: false,
+      needsReview: 'The Webfile says a visa was refused before. Please answer this page yourself.',
+    };
+  }
+
+  const select = (input: HTMLInputElement): void => {
+    if (input.checked) return;
+    input.click();
+    if (!input.checked) {
+      input.checked = true;
+      dispatchFormEvents(input, ['input', 'change']);
+    }
+    flashIndicator(input, 'rgba(16, 185, 129, 0.85)');
+  };
+
+  const unanswered = groups.filter((g) => !g.yes.checked);
+  for (const group of unanswered) select(group.no);
+  await sleep(150);
+
+  if (unanswered.length < groups.length) {
+    return {
+      answered: unanswered.length,
+      declarationTicked: false,
+      needsReview: 'A question is answered Yes. Check it, then tick the declaration yourself.',
+    };
+  }
+  const declaration = findDeclarationCheckbox();
+  if (declaration) select(declaration);
+  return { answered: unanswered.length, declarationTicked: Boolean(declaration?.checked) };
+}
+
 function hasPhotoUploadMarker(): boolean {
   return FORM_SELECTORS.photoUpload.pageMarkers.some((selector) => {
     try {
@@ -1683,6 +1988,10 @@ export function detectCurrentStep(): VisaFormStep {
   }
   if (hasAnyMarker(FORM_SELECTORS.step1.pageMarkers)) {
     return 'step1_registration';
+  }
+  // Questions page with unfamiliar input names: only Yes/No questions, no form fields
+  if (findYesNoGroups().length >= 4) {
+    return 'step4_additional_questions';
   }
   if (
     hasPhotoUploadMarker() ||
@@ -1925,18 +2234,7 @@ function buildStep1Tasks(profile: TSProfile): FillTask[] {
   );
   const nationalityVal = fm.nationality_code?.trim() || countryVal || 'BGD';
   const purposeVal =
-    fm.purpose?.trim() ||
-    (fm.visa_service_id === '1'
-      ? 'T1'
-      : fm.visa_service_id === '3'
-        ? 'B1'
-        : fm.visa_service_id === '16'
-          ? 'M1'
-          : fm.visa_service_id === '18'
-            ? 'MA'
-            : fm.visa_service_id === '6'
-              ? 'S1'
-              : '');
+    fm.purpose?.trim() || resolveProfilePurpose('', fm.visa_service_id)?.code || '';
 
   const tasks: FillTask[] = [
     { config: f.visa_country_code, value: countryVal },
@@ -2007,13 +2305,13 @@ function buildStep2Tasks(profile: TSProfile): FillTask[] {
     { config: f.passport_expiry_date, value: fm.passport_expiry_date },
   ];
 
-  const hasOtherPpt =
-    normalizeYesNoState(fm.other_passport) === 'YES' ||
-    Boolean(fm.other_ppt_no.trim());
-  tasks.push({
-    config: f.other_passport,
-    value: fm.other_passport || (hasOtherPpt ? 'YES' : ''),
-  });
+  // Always answer this question: "No" unless the Webfile says YES or prints a second passport.
+  const otherPptAnswer = normalizeYesNoState(fm.other_passport);
+  const otherPptNo = fm.other_ppt_no.trim();
+  const hasOtherPpt = otherPptAnswer
+    ? otherPptAnswer === 'YES'
+    : Boolean(otherPptNo && otherPptNo !== fm.passport_no.trim());
+  tasks.push({ config: f.other_passport, value: hasOtherPpt ? 'YES' : 'NO' });
 
   if (hasOtherPpt) {
     tasks.push(
@@ -2247,17 +2545,16 @@ function buildStep4Tasks(profile: TSProfile): FillTask[] {
     { config: f.entrypoint, value: fm.entrypoint },
     { config: f.exitpointprc, value: fm.exitpointprc },
     // Medical & Dependent
-    { config: f.medical_cert_no, value: fm.medical_cert_no },
+    // The portal looks up the hospital in India (name, address, doctor, phone) from the
+    // certificate number, so wait for that and only add its email ID.
+    { config: { ...f.medical_cert_no, waitAfterMs: 1200 }, value: fm.medical_cert_no },
+    { config: f.emailInd, value: fm.emailInd },
+    // Hospital in Country of Residence (fill these explicitly)
     { config: f.hsptNameMsn, value: fm.hsptNameMsn },
     { config: f.hsptAddMsn, value: fm.hsptAddMsn },
     { config: f.docNameMsn, value: fm.docNameMsn },
     { config: f.phMsn, value: fm.phMsn },
     { config: f.emailMsn, value: fm.emailMsn },
-    { config: f.hsptNameInd, value: fm.hsptNameInd },
-    { config: f.hsptAddInd, value: fm.hsptAddInd },
-    { config: f.docNameInd, value: fm.docNameInd },
-    { config: f.phInd, value: fm.phInd },
-    { config: f.emailInd, value: fm.emailInd },
     // Business Visa Company in India
     {
       config: f.business_company_ind,
@@ -2371,6 +2668,13 @@ function buildStep4Tasks(profile: TSProfile): FillTask[] {
     tasks.push({ config: f.saarc_flag, value: 'NO' });
   }
 
+  // Profiles saved before this rule may still carry the district/state in Address 2
+  const cleanRefAddress2 = stripTrailingIndianLocation(
+    fm.add2ofsponsor_ind,
+    fm.stateofsponsor_ind,
+    fm.districtofsponsor_ind
+  );
+
   // Augment blank Reference-in-India / Hospital fields with any live DOM inputs
   // so Place of Stay/Hotel can still derive even if the user typed Sponsor on page
   const effectiveFm: FieldMap = {
@@ -2384,7 +2688,7 @@ function buildStep4Tasks(profile: TSProfile): FillTask[] {
       fm.business_address_ind ||
       readCurrentElementValue(f.add1ofsponsor_ind.selectors),
     add2ofsponsor_ind:
-      fm.add2ofsponsor_ind || readCurrentElementValue(f.add2ofsponsor_ind.selectors),
+      cleanRefAddress2 || readCurrentElementValue(f.add2ofsponsor_ind.selectors),
     stateofsponsor_ind:
       fm.stateofsponsor_ind || readCurrentElementValue(f.stateofsponsor_ind.selectors),
     districtofsponsor_ind:
@@ -2424,22 +2728,9 @@ function buildStep4Tasks(profile: TSProfile): FillTask[] {
     canonicalizeIndianDistrict(effectiveFm.districtofsponsor_ind) ||
     inferredRefLoc.district;
 
-  // Place of Stay/Hotel is always sourced from the Indian reference (name,
-  // address, state, district, telephone), even when the BGD file also printed
-  // a different stay/hotel block.
-  const stay = hasIndiaRef
-    ? derivePlaceOfStayFromFieldMap({
-        nameofsponsor_ind: effectiveFm.nameofsponsor_ind,
-        add1ofsponsor_ind: effectiveFm.add1ofsponsor_ind,
-        add2ofsponsor_ind: effectiveFm.add2ofsponsor_ind,
-        stateofsponsor_ind: effectiveFm.stateofsponsor_ind,
-        districtofsponsor_ind: effectiveFm.districtofsponsor_ind,
-        phoneofsponsor_ind: effectiveFm.phoneofsponsor_ind,
-        pos_email1: effectiveFm.pos_email1,
-        places_visited: effectiveFm.places_visited,
-        places_visited2: effectiveFm.places_visited2,
-      })
-    : derivePlaceOfStayFromFieldMap(effectiveFm);
+  // The hotel in the profile (printed in the BGD file) wins; the Indian reference is
+  // used only when there is none.
+  const stay = derivePlaceOfStayFromFieldMap(effectiveFm);
 
   // Place of Stay & Hotel (auto-extracted from Reference in India / Hotel / Hospital)
   tasks.push(
@@ -2478,7 +2769,7 @@ function buildStep4Tasks(profile: TSProfile): FillTask[] {
           ? fm.business_address_ind
           : ''),
     },
-    { config: f.add2ofsponsor_ind, value: fm.add2ofsponsor_ind },
+    { config: f.add2ofsponsor_ind, value: cleanRefAddress2 },
     { config: f.stateofsponsor_ind, value: refState },
     {
       config: f.districtofsponsor_ind,
@@ -2618,6 +2909,7 @@ export async function capturePortalIdsIfPresent(profileId: string): Promise<void
 
     const tempId = tempCandidate
       .replace(/[^A-Z0-9/-]+$/i, '')
+      .replace(/-/g, '')
       .toUpperCase();
     const bgdId =
       text.match(/\b(BGD[A-Z0-9]{8,16})\b/)?.[1]?.toUpperCase() ?? '';
@@ -3026,4 +3318,66 @@ export async function applyVisaPresetOnPage(
     appliedPurposeValue,
     appliedPurposeLabel,
   };
+}
+
+export interface ApplyVisitingPurposeResult {
+  ok: boolean;
+  /** False when this page has neither a purpose nor a visa type dropdown. */
+  onPage: boolean;
+  reason?: string;
+}
+
+/**
+ * Selects a visa type & purpose on the current page. The portal's Page 1 lists both
+ * in one dropdown ("TOURIST VISA (T1) - ..."); other pages may have a visa type only.
+ */
+export async function applyVisitingPurposeOnPage(
+  option: VisitingPurposeOption
+): Promise<ApplyVisitingPurposeResult> {
+  const customSelectors = await getCustomSelectors();
+  const visaSelect = findElement([
+    ...resolveSelectorsWithCustom(FORM_SELECTORS.step1.fields.visa_service_id, customSelectors),
+    ...resolveSelectorsWithCustom(FORM_SELECTORS.ivac.fields.visaType, customSelectors),
+  ]);
+  const hasVisaSelect = visaSelect instanceof HTMLSelectElement;
+  const isStep1 = detectCurrentStep() === 'step1_registration';
+  if (!hasVisaSelect && !isStep1) return { ok: false, onPage: false };
+
+  let typeReason: string | undefined;
+  if (hasVisaSelect) {
+    const preset = VISA_PRESETS.find((p) => p.code === option.code);
+    if (preset) {
+      typeReason = (await applyVisaPresetOnPage(preset.code)).reason;
+    } else {
+      const isAttendant = option.visaServiceId === '18';
+      const typeName = option.shortLabel.replace(/\s*\([^)]*\)\s*$/, '');
+      const match = matchOptionByOrderedAliases(
+        visaSelect,
+        isAttendant ? ['MEDICAL ATTENDANT VISA', 'MEDICAL ATTENDANT'] : [typeName],
+        isAttendant ? [] : ['ATTENDANT']
+      );
+      if (match) {
+        setNativeValue(visaSelect, match.value);
+        dispatchFormEvents(visaSelect, ['focus', 'input', 'change', 'blur']);
+        flashIndicator(visaSelect, 'rgba(16, 185, 129, 0.85)');
+      } else {
+        typeReason = `This page has no visa type matching ${option.shortLabel}.`;
+      }
+    }
+  }
+
+  const listsCode = Array.from(
+    document.querySelectorAll('select option, .chosen-results li')
+  ).some((el) => hasPurposeCode(el.textContent ?? '', option.code));
+  if (listsCode || (isStep1 && !hasVisaSelect)) {
+    const filled = await fillVisitingPurpose(option.fullText);
+    return {
+      ok: filled.success,
+      onPage: true,
+      reason: filled.success
+        ? undefined
+        : `${option.shortLabel} is not in this page's list yet. Fill Nationality first, then choose it again.`,
+    };
+  }
+  return { ok: !typeReason, onPage: true, reason: typeReason };
 }

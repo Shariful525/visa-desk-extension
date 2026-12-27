@@ -598,7 +598,14 @@ export function findVisitingPurpose(
   );
   if (byCode) return byCode;
 
-  // By short label or full text
+  // Whole label, then an explicit "(D-1X)" code: "(D-1X)" text also contains the "D-1" label
+  const byWhole =
+    VISITING_PURPOSES.find(
+      (p) => clean(p.shortLabel) === qClean || clean(p.fullText) === qClean
+    ) ?? VISITING_PURPOSES.find((p) => hasPurposeCode(trimmed, p.code));
+  if (byWhole) return byWhole;
+
+  // By partial label or full text
   const byExact = VISITING_PURPOSES.find(
     (p) =>
       clean(p.shortLabel) === qClean ||
@@ -618,4 +625,33 @@ export function findVisitingPurpose(
   }
 
   return undefined;
+}
+
+const PURPOSE_BY_VISA_SERVICE: Record<string, string> = {
+  '1': 'T1',
+  '3': 'B1',
+  '4': 'E1',
+  '6': 'S1',
+  '7': 'TR',
+  '12': 'B5',
+  '16': 'M1',
+  '18': 'M2',
+  '19': 'X3',
+};
+
+/** The purpose saved in a profile, or the usual one for its visa type when none is saved. */
+export function resolveProfilePurpose(
+  purpose: string | undefined,
+  visaServiceId: string | undefined
+): VisitingPurposeOption | undefined {
+  return (
+    findVisitingPurpose(purpose ?? '') ??
+    findVisitingPurpose(PURPOSE_BY_VISA_SERVICE[visaServiceId?.trim() ?? ''] ?? '')
+  );
+}
+
+/** True when a portal option's text carries exactly this code, e.g. "(E1)" but not "(E-1X)". */
+export function hasPurposeCode(text: string, code: string): boolean {
+  if (!code) return false;
+  return Array.from(text.matchAll(/\(([^()]*)\)/g)).some(([, inner]) => clean(inner) === clean(code));
 }

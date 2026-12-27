@@ -10,6 +10,7 @@ import {
   TSExportBundle,
   TSProfile,
 } from '../types/profile';
+import { PASSPORT_AI_ENABLED } from './buildFlags';
 import { derivePlaceOfStayFromFieldMap } from './placeOfStay';
 
 export const STORAGE_KEYS = {
@@ -23,6 +24,7 @@ export const STORAGE_KEYS = {
   PENDING_UI_TAB: 'ts_autofill_pending_ui_tab',
   BGD_IDS: 'ts_autofill_bgd_ids',
   TEMP_APP_IDS: 'ts_autofill_temp_app_ids',
+  WIDGET_COLLAPSED: 'ts_autofill_widget_collapsed',
 } as const;
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
@@ -568,8 +570,6 @@ export function mergeProfileUpdates(
     nextFieldMap.email_re = nextFieldMap.email_id;
   }
 
-  // Fill blank Section H (Place of Stay/Hotel) from Reference in India / Hospital / Hotel
-  const derivedStay = derivePlaceOfStayFromFieldMap(nextFieldMap);
   const stayKeys = [
     'place_of_stay1',
     'pos_address1',
@@ -578,6 +578,12 @@ export function mergeProfileUpdates(
     'pos_phone1',
     'pos_email1',
   ] as const;
+  // A new hotel replaces the whole block, so it never keeps the old hotel's phone or email
+  if (patch.fieldMap?.place_of_stay1?.trim()) {
+    for (const k of stayKeys) nextFieldMap[k] = patch.fieldMap[k] ?? '';
+  }
+  // Fill blank Section H from Reference in India / Hospital only when no hotel is known
+  const derivedStay = derivePlaceOfStayFromFieldMap(nextFieldMap);
   for (const k of stayKeys) {
     if (!nextFieldMap[k]?.trim() && derivedStay[k]) {
       nextFieldMap[k] = derivedStay[k];
@@ -756,6 +762,7 @@ export async function seedDefaultGeminiConfigIfNeeded(): Promise<void> {
 }
 
 export async function getGeminiApiKey(): Promise<string> {
+  if (!PASSPORT_AI_ENABLED) return '';
   const envKey = getEnvGeminiApiKey();
   if (envKey) return envKey;
   const key = await storageGet<string>(STORAGE_KEYS.GEMINI_API_KEY);
@@ -841,7 +848,14 @@ export async function getTempAppIds(): Promise<Record<string, TempAppIdEntry>> {
   const raw = await storageGet<Record<string, TempAppIdEntry>>(
     STORAGE_KEYS.TEMP_APP_IDS
   );
-  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  // IDs are used without "-"; this also cleans ones saved or imported with it
+  return Object.fromEntries(
+    Object.entries(raw).map(([key, entry]) => [
+      key,
+      typeof entry?.id === 'string' ? { ...entry, id: entry.id.replace(/-/g, '') } : entry,
+    ])
+  );
 }
 
 export async function saveTempAppId(
@@ -959,4 +973,13 @@ export async function consumePendingUiTab(): Promise<string | null> {
     return val;
   }
   return null;
+}
+
+/** Whether the user minimized the on-page wizard; kept across refreshes and form steps. */
+export async function getWidgetCollapsed(): Promise<boolean> {
+  return (await storageGet<boolean>(STORAGE_KEYS.WIDGET_COLLAPSED)) === true;
+}
+
+export async function setWidgetCollapsed(collapsed: boolean): Promise<void> {
+  await storageSet(STORAGE_KEYS.WIDGET_COLLAPSED, collapsed);
 }

@@ -1,6 +1,7 @@
 import { createEmptyProfile, TSProfile } from '../types/profile';
 import {
   findVisitingPurpose,
+  resolveProfilePurpose,
   VISITING_PURPOSES,
   VisitingPurposeOption,
 } from '../utils/visitingPurposes';
@@ -127,6 +128,11 @@ export function setDismissedInitialDialog(dismissed = true): void {
   } catch {
     // Ignore storage restrictions
   }
+}
+
+/** Applicant data can come from an imported file, so it is never inserted as markup. */
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
 }
 
 /**
@@ -477,8 +483,7 @@ export async function openInitialStageDialog(
 
   // Purpose matching
   let initialPurposeOption =
-    findVisitingPurpose(fm?.purpose || '') ||
-    findVisitingPurpose(fm?.visa_service_id || '') ||
+    resolveProfilePurpose(fm?.purpose, fm?.visa_service_id) ||
     findVisitingPurpose('B1') ||
     VISITING_PURPOSES[1];
 
@@ -521,7 +526,7 @@ export async function openInitialStageDialog(
   const notice = document.createElement('div');
   if (activeProfile && fm?.dob && fm?.email_id) {
     notice.className = 'notice has-profile';
-    notice.innerHTML = `<span>✓ Using active applicant: <b>${activeProfile.name}</b> (${activeProfile.fieldMap.passport_no || 'No passport'})</span>`;
+    notice.innerHTML = `<span>✓ Using active applicant: <b>${escapeHtml(activeProfile.name)}</b> (${activeProfile.fieldMap.passport_no || 'No passport'})</span>`;
   } else {
     notice.className = 'notice no-profile';
     notice.innerHTML = `<span>⚠️ No BGD applicant data found. Enter details below to autofill and initialize your profile.</span>`;
@@ -979,7 +984,7 @@ export async function openInitialStageDialog(
         'step1_registration'
       );
 
-      successEl.innerHTML = `✓ <b>Page 1 filled successfully!</b> Filled ${outcome.filledCount} fields.<br>Profile <b>${updatedProfile.name}</b> saved. Please solve Captcha to continue.`;
+      successEl.innerHTML = `✓ <b>Page 1 filled successfully!</b> Filled ${outcome.filledCount} fields.<br>Profile <b>${escapeHtml(updatedProfile.name)}</b> saved. Please solve Captcha to continue.`;
       successEl.classList.add('visible');
 
       if (onComplete) {

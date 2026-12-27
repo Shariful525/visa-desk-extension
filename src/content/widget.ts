@@ -3,9 +3,7 @@ import {
   PROFILE_FIELD_CATALOG,
   TempAppIdEntry,
   TSProfile,
-  VISA_PRESETS,
-  VisaPresetCode,
-  VisaPresetConfig,
+  VisaFormStep,
 } from '../types/profile';
 import {
   downloadProfilePhoto,
@@ -17,11 +15,15 @@ import {
   getBgdIds,
   getProfiles,
   getTempAppIds,
+  getWidgetCollapsed,
   saveProfile,
   setActiveProfileId,
+  setWidgetCollapsed,
+  STORAGE_KEYS,
 } from '../utils/storage';
 import {
-  applyVisaPresetOnPage,
+  applyVisitingPurposeOnPage,
+  autoAnswerAdditionalQuestions,
   autofillCurrentPage,
   detectCurrentStep,
   getAutofillPreview,
@@ -32,6 +34,12 @@ import {
   openInitialStageDialog,
   setDismissedInitialDialog,
 } from './initialStageDialog';
+import {
+  findVisitingPurpose,
+  resolveProfilePurpose,
+  VISITING_PURPOSES,
+  VisitingPurposeOption,
+} from '../utils/visitingPurposes';
 import { setInspectorMode, subscribeInspectorState } from './inspector';
 import { STEP_LABELS } from './selectors';
 
@@ -78,15 +86,43 @@ function getActivePortalId(
   );
 }
 
-function isPresetMatchingProfile(
-  preset: VisaPresetConfig,
-  profile: TSProfile | null
-): boolean {
-  if (!profile) return false;
-  const serviceId = (profile.fieldMap.visa_service_id ?? '').trim().toUpperCase();
-  if (!serviceId) return false;
-  return preset.visaServiceAliases.some((a) => a.toUpperCase() === serviceId);
+/** "TOURIST VISA (T1) - FOR TOURISM..." shortened so the open list stays readable. */
+function purposeOptionLabel(option: VisitingPurposeOption): string {
+  const details = option.fullText.replace(/^.*?\)\s+-\s+/, '').trim();
+  const short = details.length > 70 ? `${details.slice(0, 70).trimEnd()}…` : details;
+  return `${option.shortLabel} – ${short}`;
 }
+
+const ICONS = {
+  bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16v4Z"/><path d="m13 7 4 4"/>',
+  target: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="1.5"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',
+  minus: '<path d="M5 12h14"/>',
+  expand: '<path d="m6 15 6-6 6 6"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>',
+  check: '<path d="m5 12 5 5 9-10"/>',
+  download: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
+  search: '<circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/>',
+} as const;
+
+/** Sets a button to a fixed icon plus optional plain text. */
+function setButtonContent(btn: HTMLElement, icon: keyof typeof ICONS, text = ''): void {
+  btn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[icon]}</svg>`;
+  if (text) {
+    const label = document.createElement('span');
+    label.textContent = text;
+    btn.appendChild(label);
+  }
+}
+
+/** Form steps shown in the progress bar; other pages show no progress. */
+const PROGRESS_STEPS: VisaFormStep[] = [
+  'step1_registration',
+  'step2_applicant_passport',
+  'step3_address_family_profession',
+  'step4_visa_previous_saarc',
+  'step4_additional_questions',
+];
 
 export function mountFloatingWidget(): void {
   if (document.getElementById(WIDGET_HOST_ID)) return;
@@ -95,8 +131,10 @@ export function mountFloatingWidget(): void {
   const host = document.createElement('div');
   host.id = WIDGET_HOST_ID;
   host.style.position = 'fixed';
-  host.style.right = '20px';
-  host.style.bottom = '20px';
+  host.style.right = '16px';
+  host.style.bottom = '16px';
+  // Shown once the saved collapsed state is known, so it never flashes open
+  host.style.visibility = 'hidden';
   host.style.zIndex = '2147483646';
   host.style.fontFamily =
     'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
@@ -105,379 +143,124 @@ export function mountFloatingWidget(): void {
 
   const style = document.createElement('style');
   style.textContent = `
-    * { box-sizing: border-box; font-family: inherit; }
+    :host { color-scheme: light; }
+    * { box-sizing: border-box; font-family: inherit; margin: 0; }
+    [hidden] { display: none !important; }
+    svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor;
+      stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    button { cursor: pointer; }
+    button:disabled, select:disabled { cursor: not-allowed; }
+    button:focus-visible, select:focus-visible { outline: 2px solid #f59e0b; outline-offset: 2px; }
+
     .card {
-      width: 300px;
-      border-radius: 4px;
-      background: #ffffff;
-      border: 1px solid #cbd5e1;
-      color: #0f172a;
-      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14), 0 1px 3px rgba(15, 23, 42, 0.08);
-      padding: 11px 12px;
-      transition: transform 0.15s ease, opacity 0.15s ease;
-    }
-    .card.collapsed {
-      width: auto;
-      padding: 4px;
-      border-radius: 4px;
-    }
-    .header {
+      width: min(320px, calc(100vw - 32px));
+      max-height: calc(100vh - 32px);
       display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      margin-bottom: 8px;
-    }
-    .brand {
-      min-width: 0;
-      flex: 1;
-    }
-    .step-badge {
-      font-size: 10px;
-      font-weight: 700;
-      color: #2563eb;
-      letter-spacing: 0.02em;
-      white-space: nowrap;
+      flex-direction: column;
       overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .icon-actions {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      flex-shrink: 0;
-    }
-    .icon-btn {
-      width: 24px;
-      height: 24px;
-      border-radius: 4px;
-      border: 1px solid #cbd5e1;
-      background: #f8fafc;
-      color: #475569;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 12px;
-      cursor: pointer;
-      transition: all 0.12s ease;
-    }
-    .icon-btn:hover { color: #0f172a; border-color: #94a3b8; background: #f1f5f9; }
-    .icon-btn.active {
-      color: #1d4ed8;
-      border-color: #93c5fd;
-      background: #eff6ff;
-    }
-    .applicant-row {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      margin-bottom: 8px;
-    }
-    .photo-thumb {
-      width: 30px;
-      height: 30px;
-      border-radius: 4px;
-      border: 1px solid #cbd5e1;
-      object-fit: cover;
-      background: #f8fafc;
-      flex-shrink: 0;
-      display: none;
-    }
-    .profile-select {
-      flex: 1;
-      min-width: 0;
-      width: 100%;
-      padding: 6px 8px;
-      border-radius: 4px;
-      border: 1px solid #cbd5e1;
-      background: #f8fafc;
-      color: #0f172a;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-      outline: none;
-    }
-    .profile-select:focus {
-      border-color: #2563eb;
+      border-radius: 14px;
       background: #ffffff;
-      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.15);
+      color: #14213d;
+      font-size: 13px;
+      line-height: 1.4;
+      box-shadow: 0 18px 44px rgba(15, 35, 85, 0.24), 0 0 0 1px rgba(15, 35, 85, 0.1);
     }
+    .card.collapsed { width: auto; max-width: min(320px, calc(100vw - 32px)); }
+    .card.collapsed .header, .card.collapsed .body { display: none; }
+    .card:not(.collapsed) .mini { display: none; }
+
+    .header { flex: none; padding: 12px 12px 12px 16px; background: #173f9c; color: #ffffff; }
+    .header-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .brand { min-width: 0; flex: 1; }
+    .brand-name { font-size: 15px; font-weight: 700; line-height: 1.25; }
+    .step-badge { font-size: 12px; color: #d3e0ff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .icon-actions { display: flex; gap: 2px; flex: none; }
+    .icon-btn {
+      width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center;
+      border: 0; border-radius: 8px; background: transparent; color: #d3e0ff;
+    }
+    .icon-btn:hover { background: rgba(255, 255, 255, 0.16); color: #ffffff; }
+    .icon-btn.active { background: #ffffff; color: #173f9c; }
+    .progress { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; margin: 10px 4px 0 0; }
+    .progress i { height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.25); }
+    .progress i.done { background: #8fb2ff; }
+    .progress i.now { background: #ffffff; }
+
+    .body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px 16px; display: grid; gap: 14px; }
+    .field-label { display: block; margin-bottom: 5px; font-size: 12px; font-weight: 600; color: #4a5876; }
+    .applicant-row { display: flex; align-items: center; gap: 10px; }
+    .applicant-row > div { flex: 1; min-width: 0; }
+    .photo-thumb { width: 56px; height: 56px; border-radius: 10px; object-fit: cover; background: #e8eefb; display: none; }
+    .profile-select {
+      width: 100%; min-width: 0; height: 36px; padding: 0 30px 0 10px;
+      appearance: none; border: 1px solid #c3cde0; border-radius: 8px; color: #14213d;
+      background: #ffffff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%234a5876' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 9px center / 14px;
+      font-size: 13px; font-weight: 600; text-overflow: ellipsis; cursor: pointer;
+    }
+    .profile-select:hover:not(:disabled) { border-color: #2459e0; }
+    .profile-select:disabled { opacity: 0.6; }
     .info-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      margin-bottom: 8px;
-      padding: 5px 7px;
-      border-radius: 4px;
-      border: 1px solid #e2e8f0;
-      background: #f8fafc;
-    }
-    .bgd-wrap {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-      min-width: 0;
-      flex: 1;
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      margin-top: 10px; padding: 4px 4px 4px 10px; border-radius: 8px; background: #eef3fd;
     }
     .bgd-text {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 11px;
-      font-weight: 700;
-      color: #0f172a;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      min-width: 0; flex: 1; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
-    .bgd-text.empty {
-      font-family: inherit;
-      font-weight: 500;
-      color: #64748b;
-    }
+    .bgd-text.empty { font-weight: 400; color: #5a6784; }
     .mini-action-btn {
-      padding: 4px 7px;
-      border-radius: 4px;
-      border: 1px solid #cbd5e1;
-      background: #ffffff;
-      color: #334155;
-      font-size: 10px;
-      font-weight: 700;
-      cursor: pointer;
-      white-space: nowrap;
-      flex-shrink: 0;
-      transition: all 0.12s ease;
+      flex: none; height: 28px; display: inline-flex; align-items: center; gap: 4px; padding: 0 7px;
+      border: 0; border-radius: 6px; background: transparent; color: #1f4fc4; font-size: 12px; font-weight: 600;
     }
-    .mini-action-btn:hover:not(:disabled) {
-      border-color: #2563eb;
-      color: #1d4ed8;
-      background: #eff6ff;
-    }
-    .mini-action-btn:disabled {
-      opacity: 0.45;
-      cursor: not-allowed;
-    }
-    .preset-section {
-      margin-bottom: 9px;
-    }
-    .preset-label {
-      font-size: 10px;
-      font-weight: 700;
-      color: #64748b;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      margin-bottom: 4px;
-    }
-    .preset-grid {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 4px;
-    }
-    .preset-btn {
-      padding: 5px 6px;
-      border-radius: 4px;
-      border: 1px solid #cbd5e1;
-      background: #f8fafc;
-      color: #1e293b;
-      font-size: 11px;
-      font-weight: 700;
-      cursor: pointer;
-      text-align: center;
-      transition: all 0.12s ease;
-    }
-    .preset-btn:hover:not(:disabled) {
-      border-color: #2563eb;
-      background: #eff6ff;
-      color: #1d4ed8;
-    }
-    .preset-btn.active {
-      border-color: #2563eb;
-      background: #dbeafe;
-      color: #1d4ed8;
-    }
-    .preset-btn:disabled {
-      opacity: 0.55;
-      cursor: not-allowed;
-    }
+    .mini-action-btn svg { width: 14px; height: 14px; }
+    .mini-action-btn:hover:not(:disabled) { background: #d7e3fc; }
+    .mini-action-btn:disabled { color: #8a95ab; }
+
+    .actions { display: grid; gap: 8px; }
     .fill-btn {
-      width: 100%;
-      min-height: 44px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 7px;
-      padding: 12px 14px;
-      border: none;
-      border-radius: 4px;
-      background: #2563eb;
-      color: #ffffff;
-      font-size: 14px;
-      font-weight: 800;
-      letter-spacing: 0.01em;
-      cursor: pointer;
-      box-shadow: 0 3px 10px rgba(37, 99, 235, 0.28);
-      transition: background-color 0.15s ease, transform 0.1s ease;
+      width: 100%; height: 46px; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      border: 0; border-radius: 10px; background: #2459e0; color: #ffffff; font-size: 15px; font-weight: 700;
+      transition: background-color 0.15s ease;
     }
-    .fill-btn:hover:not(:disabled) { background: #1d4ed8; }
-    .fill-btn:active:not(:disabled) { transform: scale(0.99); }
-    .fill-btn:disabled { opacity: 0.6; cursor: not-allowed; }
-    .status {
-      margin-top: 8px;
-      font-size: 11px;
-      line-height: 1.35;
-      padding: 6px 8px;
-      border-radius: 4px;
-      display: none;
+    .fill-btn svg, .mini-pill svg { fill: currentColor; stroke: none; }
+    .fill-btn:hover:not(:disabled), .confirm-btn:hover, .mini-pill:hover:not(:disabled) { background: #173f9c; }
+    .fill-btn:disabled, .mini-pill:disabled { opacity: 0.65; }
+    .check-btn, .initial-stage-btn, .preview-cancel-btn {
+      width: 100%; height: 36px; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      border: 1px solid #c3cde0; border-radius: 8px; background: #ffffff; color: #1f3a78;
+      font-size: 13px; font-weight: 600;
     }
-    .status.ok {
-      display: block;
-      background: #ecfdf5;
-      border: 1px solid #a7f3d0;
-      color: #065f46;
-    }
-    .status.err {
-      display: block;
-      background: #fff1f2;
-      border: 1px solid #fecdd3;
-      color: #9f1239;
-    }
-    .check-btn {
-      width: 100%;
-      margin-top: 6px;
-      padding: 7px 10px;
-      border-radius: 4px;
-      border: 1px solid #bfdbfe;
-      background: #eff6ff;
-      color: #1d4ed8;
-      font-size: 11px;
-      font-weight: 700;
-      cursor: pointer;
-      transition: all 0.12s ease;
-    }
-    .check-btn:hover { background: #dbeafe; border-color: #93c5fd; }
-    .preview-panel {
-      display: none;
-      margin-top: 8px;
-      border: 1px solid #bfdbfe;
-      border-radius: 4px;
-      background: #f8fafc;
-      padding: 8px;
-    }
-    .preview-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      margin-bottom: 6px;
-    }
-    .preview-title {
-      font-size: 11px;
-      font-weight: 800;
-      color: #1e40af;
-    }
-    .preview-list {
-      max-height: 220px;
-      overflow-y: auto;
-      border: 1px solid #e2e8f0;
-      border-radius: 4px;
-      background: #ffffff;
-    }
-    .preview-row {
-      display: flex;
-      gap: 6px;
-      padding: 4px 6px;
-      border-bottom: 1px solid #f1f5f9;
-      font-size: 10px;
-      line-height: 1.3;
-    }
-    .preview-row:last-child { border-bottom: none; }
-    .preview-label {
-      width: 44%;
-      flex-shrink: 0;
-      color: #64748b;
-      font-weight: 600;
-    }
-    .preview-value {
-      min-width: 0;
-      flex: 1;
-      color: #0f172a;
-      font-weight: 700;
-      word-break: break-word;
-    }
-    .preview-actions {
-      display: flex;
-      gap: 6px;
-      margin-top: 8px;
-    }
+    .check-btn:hover, .initial-stage-btn:hover, .preview-cancel-btn:hover { border-color: #2459e0; background: #eef3fd; }
+
+    .preview-panel { display: none; border-top: 1px solid #dde4f1; padding-top: 12px; }
+    .preview-title { font-size: 14px; font-weight: 700; }
+    .preview-step { margin-bottom: 8px; font-size: 12px; color: #5a6784; }
+    .preview-list { max-height: 230px; overflow-y: auto; border: 1px solid #dde4f1; border-radius: 8px; }
+    .preview-row { display: flex; gap: 8px; padding: 6px 10px; border-bottom: 1px solid #edf1f8; font-size: 12px; }
+    .preview-row:last-child { border-bottom: 0; }
+    .preview-row.section { background: #eef3fd; color: #173f9c; font-weight: 700; }
+    .preview-label { width: 42%; flex: none; color: #5a6784; }
+    .preview-value { min-width: 0; flex: 1; font-weight: 600; overflow-wrap: anywhere; }
+    .preview-actions { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 10px; }
     .confirm-btn {
-      flex: 1;
-      padding: 8px 10px;
-      border: none;
-      border-radius: 4px;
-      background: #2563eb;
-      color: #ffffff;
-      font-size: 12px;
-      font-weight: 800;
-      cursor: pointer;
+      height: 36px; border: 0; border-radius: 8px; background: #2459e0; color: #ffffff; font-size: 13px; font-weight: 700;
     }
-    .confirm-btn:hover { background: #1d4ed8; }
-    .preview-cancel-btn {
-      padding: 8px 10px;
-      border-radius: 4px;
-      border: 1px solid #cbd5e1;
-      background: #ffffff;
-      color: #475569;
-      font-size: 11px;
-      font-weight: 700;
-      cursor: pointer;
+    .preview-cancel-btn { width: auto; padding: 0 14px; }
+
+    .status { flex: none; display: none; padding: 10px 16px; font-size: 12px; font-weight: 500; overflow-wrap: anywhere; }
+    .status.ok { display: block; background: #e3f6ec; color: #0b5a36; }
+    .status.err { display: block; background: #fde8e8; color: #97191f; }
+
+    .mini { display: flex; }
+    .mini-pill, .expand-btn {
+      height: 42px; display: inline-flex; align-items: center; justify-content: center; border: 0;
+      background: #2459e0; color: #ffffff;
     }
-    .mini-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 8px 12px;
-      border-radius: 4px;
-      border: none;
-      background: #2563eb;
-      color: #ffffff;
-      font-size: 13px;
-      font-weight: 800;
-      cursor: pointer;
-    }
-    .mini-pill:hover:not(:disabled) { background: #1d4ed8; }
-    .initial-stage-btn {
-      width: 100%;
-      padding: 7px 10px;
-      margin-bottom: 8px;
-      border-radius: 4px;
-      border: 1px solid #bfdbfe;
-      background: #eff6ff;
-      color: #1d4ed8;
-      font-size: 11px;
-      font-weight: 700;
-      cursor: pointer;
-      display: none;
-      align-items: center;
-      justify-content: center;
-      gap: 5px;
-      transition: all 0.12s ease;
-    }
-    .initial-stage-btn:hover {
-      background: #dbeafe;
-      border-color: #93c5fd;
-      color: #1e40af;
-    }
-    .expand-btn {
-      width: 26px;
-      height: 26px;
-      border-radius: 4px;
-      border: 1px solid #cbd5e1;
-      background: #f8fafc;
-      color: #334155;
-      font-size: 13px;
-      cursor: pointer;
-      margin-left: 4px;
-    }
-    .expand-btn:hover { background: #e2e8f0; }
+    .mini-pill { flex: 1; gap: 7px; padding: 0 12px 0 14px; font-size: 14px; font-weight: 700; white-space: nowrap; }
+    .expand-btn { width: 40px; background: #173f9c; }
+    .expand-btn:hover { background: #0f2d73; }
+    .mini-pill:focus-visible, .expand-btn:focus-visible { outline-offset: -4px; }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
   `;
 
   const card = document.createElement('div');
@@ -491,7 +274,10 @@ export function mountFloatingWidget(): void {
 
   const stepBadge = document.createElement('div');
   stepBadge.className = 'step-badge';
-  brand.append(stepBadge);
+  const brandName = document.createElement('div');
+  brandName.className = 'brand-name';
+  brandName.textContent = 'VisaDesk';
+  brand.append(brandName, stepBadge);
 
   const iconActions = document.createElement('div');
   iconActions.className = 'icon-actions';
@@ -499,23 +285,44 @@ export function mountFloatingWidget(): void {
   const initialStageIconBtn = document.createElement('button');
   initialStageIconBtn.type = 'button';
   initialStageIconBtn.className = 'icon-btn';
-  initialStageIconBtn.title = 'Initial Stage (Page 1) Setup Dialogue';
-  initialStageIconBtn.textContent = '📝';
+  initialStageIconBtn.title = 'Page 1 setup';
+  initialStageIconBtn.setAttribute('aria-label', initialStageIconBtn.title);
+  setButtonContent(initialStageIconBtn, 'edit');
 
   const inspectBtn = document.createElement('button');
   inspectBtn.type = 'button';
   inspectBtn.className = 'icon-btn';
-  inspectBtn.title = 'Toggle Record Selectors Mode';
-  inspectBtn.textContent = '🎯';
+  inspectBtn.title = 'Record field selectors';
+  inspectBtn.setAttribute('aria-label', inspectBtn.title);
+  setButtonContent(inspectBtn, 'target');
 
   const collapseBtn = document.createElement('button');
   collapseBtn.type = 'button';
   collapseBtn.className = 'icon-btn';
-  collapseBtn.title = 'Minimize widget';
-  collapseBtn.textContent = '−';
+  collapseBtn.title = 'Minimize (stays minimized until you open it)';
+  collapseBtn.setAttribute('aria-label', 'Minimize');
+  setButtonContent(collapseBtn, 'minus');
 
   iconActions.append(initialStageIconBtn, inspectBtn, collapseBtn);
-  header.append(brand, iconActions);
+  const headerRow = document.createElement('div');
+  headerRow.className = 'header-row';
+  headerRow.append(brand, iconActions);
+
+  const progress = document.createElement('div');
+  progress.className = 'progress';
+  progress.setAttribute('aria-hidden', 'true');
+  progress.append(...PROGRESS_STEPS.map(() => document.createElement('i')));
+  header.append(headerRow, progress);
+
+  const renderStep = (step: VisaFormStep) => {
+    stepBadge.textContent = STEP_LABELS[step];
+    stepBadge.title = STEP_LABELS[step];
+    const current = PROGRESS_STEPS.indexOf(step);
+    progress.hidden = current < 0;
+    Array.from(progress.children).forEach((bar, i) => {
+      bar.className = i < current ? 'done' : i === current ? 'now' : '';
+    });
+  };
 
   const applicantRow = document.createElement('div');
   applicantRow.className = 'applicant-row';
@@ -528,14 +335,16 @@ export function mountFloatingWidget(): void {
   profileSelect.className = 'profile-select';
   profileSelect.setAttribute('aria-label', 'Select applicant profile');
 
-  applicantRow.append(photoThumb, profileSelect);
+  const applicantLabel = document.createElement('div');
+  applicantLabel.className = 'field-label';
+  applicantLabel.textContent = 'Applicant';
+  const applicantField = document.createElement('div');
+  applicantField.append(applicantLabel, profileSelect);
+  applicantRow.append(photoThumb, applicantField);
 
   // BGD Webfile ID + 1-click Copy + 1-click 2x2 Photo Download
   const infoRow = document.createElement('div');
   infoRow.className = 'info-row';
-
-  const bgdWrap = document.createElement('div');
-  bgdWrap.className = 'bgd-wrap';
 
   const bgdText = document.createElement('span');
   bgdText.className = 'bgd-text empty';
@@ -544,80 +353,80 @@ export function mountFloatingWidget(): void {
   const copyBgdBtn = document.createElement('button');
   copyBgdBtn.type = 'button';
   copyBgdBtn.className = 'mini-action-btn';
-  copyBgdBtn.textContent = 'Copy';
+  setButtonContent(copyBgdBtn, 'copy', 'Copy');
   copyBgdBtn.title = 'Copy Temporary Application ID (falls back to BGD Web File Number)';
   copyBgdBtn.disabled = true;
-
-  bgdWrap.append(bgdText, copyBgdBtn);
 
   const downloadPhotoBtn = document.createElement('button');
   downloadPhotoBtn.type = 'button';
   downloadPhotoBtn.className = 'mini-action-btn';
-  downloadPhotoBtn.textContent = '⬇ 2×2 Photo';
+  setButtonContent(downloadPhotoBtn, 'download', 'Photo');
   downloadPhotoBtn.title = 'Download applicant photo in 2×2 square JPEG format';
   downloadPhotoBtn.disabled = true;
 
-  infoRow.append(bgdWrap, downloadPhotoBtn);
+  infoRow.append(bgdText, copyBgdBtn, downloadPhotoBtn);
 
-  // Visa Type & Purpose Quick Presets
+  const applicantSection = document.createElement('div');
+  applicantSection.append(applicantRow, infoRow);
+
+  // Visa Type & Purpose: every category the portal offers, grouped by visa type
   const presetSection = document.createElement('div');
-  presetSection.className = 'preset-section';
 
   const presetLabel = document.createElement('div');
-  presetLabel.className = 'preset-label';
-  presetLabel.textContent = 'Visa Type & Purpose';
+  presetLabel.className = 'field-label';
+  presetLabel.textContent = 'Visa type and purpose';
 
-  const presetGrid = document.createElement('div');
-  presetGrid.className = 'preset-grid';
+  const visaSelect = document.createElement('select');
+  visaSelect.className = 'profile-select visa-select';
+  visaSelect.setAttribute('aria-label', 'Visa type and purpose');
+  visaSelect.appendChild(new Option('Select visa type & purpose', ''));
 
-  const presetButtons = new Map<VisaPresetCode, HTMLButtonElement>();
-  for (const preset of VISA_PRESETS) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'preset-btn';
-    btn.textContent = preset.label;
-    btn.title = preset.title;
-    btn.dataset.visaPreset = preset.code;
-    presetButtons.set(preset.code, btn);
-    presetGrid.appendChild(btn);
+  const visaGroups = new Map<string, HTMLOptGroupElement>();
+  for (const option of VISITING_PURPOSES) {
+    if (option.disabled || !option.code) continue;
+    const groupName = `${option.category} VISA`;
+    let group = visaGroups.get(groupName);
+    if (!group) {
+      group = document.createElement('optgroup');
+      group.label = groupName;
+      visaGroups.set(groupName, group);
+      visaSelect.appendChild(group);
+    }
+    const item = new Option(purposeOptionLabel(option), option.code);
+    item.title = option.fullText;
+    group.appendChild(item);
   }
 
-  presetSection.append(presetLabel, presetGrid);
+  presetSection.append(presetLabel, visaSelect);
 
   const initialStageBtn = document.createElement('button');
   initialStageBtn.type = 'button';
   initialStageBtn.className = 'initial-stage-btn';
-  initialStageBtn.textContent = '📝 Page 1 Setup Dialogue';
+  initialStageBtn.hidden = true;
+  setButtonContent(initialStageBtn, 'edit', 'Page 1 setup');
   initialStageBtn.title =
     'Open Initial Stage Registration Dialogue (Country, Mission, Nationality, DOB, Email, Arrival Date, Purpose)';
 
   const fillBtn = document.createElement('button');
   fillBtn.type = 'button';
   fillBtn.className = 'fill-btn';
-  fillBtn.textContent = '⚡ Autofill Form';
+  setButtonContent(fillBtn, 'bolt', 'Autofill form');
 
   const checkBtn = document.createElement('button');
   checkBtn.type = 'button';
   checkBtn.className = 'check-btn';
-  checkBtn.textContent = '🔍 Check Details Before Filling';
+  setButtonContent(checkBtn, 'search', 'Check details first');
   checkBtn.title = 'Preview every value that will be filled on this page';
 
   const previewPanel = document.createElement('div');
   previewPanel.className = 'preview-panel';
-
-  const previewHead = document.createElement('div');
-  previewHead.className = 'preview-head';
 
   const previewTitle = document.createElement('div');
   previewTitle.className = 'preview-title';
   previewTitle.textContent = 'Check before autofill';
 
   const previewStep = document.createElement('div');
-  previewStep.className = 'preview-label';
-  previewStep.style.width = 'auto';
-  previewStep.style.textAlign = 'right';
-
-  previewHead.append(previewTitle, previewStep);
+  previewStep.className = 'preview-step';
 
   const previewList = document.createElement('div');
   previewList.className = 'preview-list';
@@ -628,7 +437,7 @@ export function mountFloatingWidget(): void {
   const confirmFillBtn = document.createElement('button');
   confirmFillBtn.type = 'button';
   confirmFillBtn.className = 'confirm-btn';
-  confirmFillBtn.textContent = '✔ Confirm & Autofill';
+  confirmFillBtn.textContent = 'Confirm and autofill';
 
   const cancelPreviewBtn = document.createElement('button');
   cancelPreviewBtn.type = 'button';
@@ -636,41 +445,40 @@ export function mountFloatingWidget(): void {
   cancelPreviewBtn.textContent = 'Cancel';
 
   previewActions.append(confirmFillBtn, cancelPreviewBtn);
-  previewPanel.append(previewHead, previewList, previewActions);
+  previewPanel.append(previewTitle, previewStep, previewList, previewActions);
 
   const statusEl = document.createElement('div');
   statusEl.className = 'status';
+  statusEl.setAttribute('role', 'status');
 
   // Collapsed view elements
   const collapsedWrap = document.createElement('div');
-  collapsedWrap.style.display = 'none';
-  collapsedWrap.style.alignItems = 'center';
+  collapsedWrap.className = 'mini';
 
   const miniFillBtn = document.createElement('button');
   miniFillBtn.type = 'button';
   miniFillBtn.className = 'mini-pill';
-  miniFillBtn.textContent = '⚡ Autofill';
+  setButtonContent(miniFillBtn, 'bolt', 'Autofill');
 
   const expandBtn = document.createElement('button');
   expandBtn.type = 'button';
   expandBtn.className = 'expand-btn';
-  expandBtn.title = 'Expand widget';
-  expandBtn.textContent = '+';
+  expandBtn.title = 'Open the wizard';
+  expandBtn.setAttribute('aria-label', expandBtn.title);
+  setButtonContent(expandBtn, 'expand');
 
   collapsedWrap.append(miniFillBtn, expandBtn);
 
-  card.append(
-    header,
-    applicantRow,
-    infoRow,
-    presetSection,
-    initialStageBtn,
-    fillBtn,
-    checkBtn,
-    previewPanel,
-    statusEl,
-    collapsedWrap
-  );
+  const actions = document.createElement('div');
+  actions.className = 'actions';
+  actions.append(fillBtn, checkBtn, initialStageBtn);
+
+  const body = document.createElement('div');
+  body.className = 'body';
+  body.append(applicantSection, presetSection, actions, previewPanel);
+
+  // The status stays outside the body so messages are also seen while minimized
+  card.append(header, body, statusEl, collapsedWrap);
   shadow.append(style, card);
   document.body.appendChild(host);
 
@@ -734,12 +542,11 @@ export function mountFloatingWidget(): void {
       copyBgdBtn.disabled = true;
     }
 
-    for (const preset of VISA_PRESETS) {
-      const btn = presetButtons.get(preset.code);
-      if (btn) {
-        btn.classList.toggle('active', isPresetMatchingProfile(preset, profile));
-      }
-    }
+    const purpose = profile
+      ? resolveProfilePurpose(profile.fieldMap.purpose, profile.fieldMap.visa_service_id)
+      : undefined;
+    visaSelect.value = purpose && !purpose.disabled ? purpose.code : '';
+    visaSelect.title = purpose?.fullText ?? '';
   };
 
   const renderProfileDropdown = (
@@ -771,8 +578,14 @@ export function mountFloatingWidget(): void {
     syncActiveProfileMetaUI(resolvedActive);
   };
 
+  let savedCollapsed = false;
+  const applyCollapsed = (collapsed: boolean) => {
+    card.classList.toggle('collapsed', collapsed);
+  };
+
   const hidePreview = () => {
     previewPanel.style.display = 'none';
+    applyCollapsed(savedCollapsed);
   };
 
   const showPreview = (profile: TSProfile) => {
@@ -798,12 +611,7 @@ export function mountFloatingWidget(): void {
 
     const appendSection = (title: string) => {
       const section = document.createElement('div');
-      section.className = 'preview-row';
-      section.style.background = '#eff6ff';
-      section.style.color = '#1e40af';
-      section.style.fontWeight = '800';
-      section.style.textTransform = 'uppercase';
-      section.style.letterSpacing = '0.04em';
+      section.className = 'preview-row section';
       section.textContent = title;
       previewList.appendChild(section);
     };
@@ -841,7 +649,10 @@ export function mountFloatingWidget(): void {
 
     statusEl.className = 'status';
     statusEl.textContent = '';
+    // The preview needs the full card; this does not change the saved minimized choice
+    applyCollapsed(false);
     previewPanel.style.display = 'block';
+    previewPanel.scrollIntoView({ block: 'nearest' });
   };
 
   const triggerAutofill = async (
@@ -852,8 +663,8 @@ export function mountFloatingWidget(): void {
     running = true;
     fillBtn.disabled = true;
     miniFillBtn.disabled = true;
-    fillBtn.textContent = 'Filling form...';
-    miniFillBtn.textContent = 'Filling...';
+    setButtonContent(fillBtn, 'bolt', 'Filling form…');
+    setButtonContent(miniFillBtn, 'bolt', 'Filling…');
     statusEl.className = 'status';
     statusEl.textContent = '';
 
@@ -906,7 +717,7 @@ export function mountFloatingWidget(): void {
       }
 
       const result = await autofillCurrentPage(profile);
-      stepBadge.textContent = STEP_LABELS[result.detectedStep];
+      renderStep(result.detectedStep);
 
       if (result.detectedStep === 'document_upload') {
         statusEl.className = 'status ok';
@@ -938,28 +749,24 @@ export function mountFloatingWidget(): void {
       running = false;
       fillBtn.disabled = false;
       miniFillBtn.disabled = false;
-      fillBtn.textContent = '⚡ Autofill Form';
-      miniFillBtn.textContent = '⚡ Autofill';
+      setButtonContent(fillBtn, 'bolt', 'Autofill form');
+      setButtonContent(miniFillBtn, 'bolt', 'Autofill');
     }
   };
 
-  const handleVisaPresetClick = async (preset: VisaPresetConfig) => {
-    if (running) return;
+  const handleVisaChange = async (option: VisitingPurposeOption) => {
+    if (running) {
+      syncActiveProfileMetaUI(activeProfile);
+      return;
+    }
     running = true;
-    for (const btn of presetButtons.values()) btn.disabled = true;
+    visaSelect.disabled = true;
     statusEl.className = 'status';
     statusEl.textContent = '';
 
     try {
-      const res = await applyVisaPresetOnPage(preset.code);
       const currentProfile = activeProfile ?? (await getActiveProfile());
-
       if (currentProfile) {
-        const nextVisaId = res.appliedVisaValue || preset.visaServiceId;
-        const nextPurpose =
-          res.appliedPurposeValue ||
-          res.appliedPurposeLabel ||
-          preset.defaultPurpose;
         const now = Date.now();
         const updatedProfile: TSProfile = {
           ...currentProfile,
@@ -971,50 +778,51 @@ export function mountFloatingWidget(): void {
           },
           fieldMap: {
             ...currentProfile.fieldMap,
-            visa_service_id: nextVisaId,
-            purpose: nextPurpose,
+            visa_service_id: option.visaServiceId,
+            purpose: option.fullText,
           },
         };
         await saveProfile(updatedProfile);
         syncActiveProfileMetaUI(updatedProfile);
       }
 
+      const res = await applyVisitingPurposeOnPage(option);
+      const savedNote = currentProfile ? ` Saved for ${currentProfile.name}.` : '';
       if (res.ok) {
         statusEl.className = 'status ok';
-        statusEl.textContent = `✓ ${preset.code}: ${res.appliedVisaLabel || preset.title}${
-          res.appliedPurposeLabel ? ` → ${res.appliedPurposeLabel}` : ''
-        }`;
+        statusEl.textContent = `✓ ${option.shortLabel} selected on this page.${savedNote}`;
       } else if (!res.onPage && currentProfile) {
         statusEl.className = 'status ok';
-        statusEl.textContent = `✓ Saved ${preset.code} preset to ${currentProfile.name}`;
+        statusEl.textContent = `✓ ${option.shortLabel} saved for ${currentProfile.name}`;
       } else {
         statusEl.className = 'status err';
-        statusEl.textContent = res.reason || `Could not apply ${preset.code}.`;
+        statusEl.textContent =
+          (res.reason ?? 'This page has no visa type or purpose box.') + savedNote;
       }
     } catch (err) {
       statusEl.className = 'status err';
       statusEl.textContent =
-        err instanceof Error ? err.message : 'Failed to apply visa preset.';
+        err instanceof Error ? err.message : 'Failed to apply the visa type.';
     } finally {
       running = false;
-      for (const btn of presetButtons.values()) btn.disabled = false;
+      visaSelect.disabled = false;
     }
   };
 
-  for (const preset of VISA_PRESETS) {
-    presetButtons.get(preset.code)?.addEventListener('click', () => {
-      void handleVisaPresetClick(preset);
-    });
-  }
+  visaSelect.addEventListener('change', () => {
+    const option = visaSelect.value ? findVisitingPurpose(visaSelect.value) : undefined;
+    if (option) void handleVisaChange(option);
+    else syncActiveProfileMetaUI(activeProfile);
+  });
 
   copyBgdBtn.addEventListener('click', () => {
     const id = getActivePortalId(activeProfile, bgdIdsMap, tempAppIdsMap);
     if (!id) return;
     void copyTextSafe(id).then((copied) => {
       if (!copied) return;
-      copyBgdBtn.textContent = 'Copied ✓';
+      setButtonContent(copyBgdBtn, 'check', 'Copied');
       window.setTimeout(() => {
-        copyBgdBtn.textContent = 'Copy';
+        setButtonContent(copyBgdBtn, 'copy', 'Copy');
       }, 1600);
     });
   });
@@ -1041,15 +849,28 @@ export function mountFloatingWidget(): void {
     await triggerAutofill(profile);
   };
 
+  // Step 5 needs no applicant data, so it is answered once as soon as the page opens
+  let autoAnsweredQuestions = false;
+  const maybeAutoAnswerQuestions = async (
+    step: VisaFormStep,
+    profile: TSProfile | null
+  ) => {
+    if (step !== 'step4_additional_questions' || !profile || autoAnsweredQuestions) return;
+    autoAnsweredQuestions = true;
+    const result = await autoAnswerAdditionalQuestions(profile);
+    if (!result) return;
+    statusEl.className = result.needsReview ? 'status err' : 'status ok';
+    statusEl.textContent =
+      result.needsReview ??
+      `✓ ${result.answered} questions answered "No"${
+        result.declarationTicked ? ' and declaration ticked' : ''
+      }. Check them, then click Save and Continue.`;
+  };
+
   const refreshProfileAndStep = async () => {
     const step = detectCurrentStep();
-    stepBadge.textContent = STEP_LABELS[step];
-
-    if (step === 'step1_registration') {
-      initialStageBtn.style.display = 'inline-flex';
-    } else {
-      initialStageBtn.style.display = 'none';
-    }
+    renderStep(step);
+    initialStageBtn.hidden = step !== 'step1_registration';
 
     const [loadedProfiles, loadedActiveId, loadedBgdIds, loadedTempAppIds] =
       await Promise.all([
@@ -1067,6 +888,7 @@ export function mountFloatingWidget(): void {
       null;
     renderProfileDropdown(loadedProfiles, chosen?.id ?? null);
     await maybeAutoAttachPhoto(chosen);
+    await maybeAutoAnswerQuestions(step, chosen);
 
     // Auto-prompt initial stage dialogue if at step 1 and no BGD data
     if (step === 'step1_registration') {
@@ -1075,7 +897,7 @@ export function mountFloatingWidget(): void {
         chosen.fieldMap.dob?.trim() &&
         chosen.fieldMap.email_id?.trim()
       );
-      if (!hasBgdData && !hasDismissedInitialDialog()) {
+      if (!hasBgdData && !hasDismissedInitialDialog() && !card.classList.contains('collapsed')) {
         void openInitialStageDialog(async () => {
           await refreshProfileAndStep();
         });
@@ -1136,32 +958,17 @@ export function mountFloatingWidget(): void {
   });
 
   collapseBtn.addEventListener('click', () => {
-    card.classList.add('collapsed');
-    header.style.display = 'none';
-    applicantRow.style.display = 'none';
-    infoRow.style.display = 'none';
-    presetSection.style.display = 'none';
-    initialStageBtn.style.display = 'none';
-    fillBtn.style.display = 'none';
-    checkBtn.style.display = 'none';
-    previewPanel.style.display = 'none';
-    statusEl.style.display = 'none';
-    collapsedWrap.style.display = 'flex';
+    savedCollapsed = true;
+    hidePreview();
+    expandBtn.focus();
+    void setWidgetCollapsed(true);
   });
 
   expandBtn.addEventListener('click', () => {
-    card.classList.remove('collapsed');
-    header.style.display = 'flex';
-    applicantRow.style.display = 'flex';
-    infoRow.style.display = 'flex';
-    presetSection.style.display = 'block';
-    if (detectCurrentStep() === 'step1_registration') {
-      initialStageBtn.style.display = 'inline-flex';
-    }
-    fillBtn.style.display = 'inline-flex';
-    checkBtn.style.display = 'block';
-    if (statusEl.textContent) statusEl.style.display = 'block';
-    collapsedWrap.style.display = 'none';
+    savedCollapsed = false;
+    applyCollapsed(false);
+    collapseBtn.focus();
+    void setWidgetCollapsed(false);
   });
 
   inspectBtn.addEventListener('click', () => {
@@ -1173,10 +980,21 @@ export function mountFloatingWidget(): void {
     inspectBtn.classList.toggle('active', st.enabled);
   });
 
-  void refreshProfileAndStep();
+  void (async () => {
+    try {
+      savedCollapsed = await getWidgetCollapsed();
+      applyCollapsed(savedCollapsed);
+    } catch {
+      // Storage unavailable: show the full wizard
+    }
+    host.style.visibility = 'visible';
+    await refreshProfileAndStep();
+  })();
 
   if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
-    chrome.storage.onChanged.addListener(() => {
+    chrome.storage.onChanged.addListener((changes) => {
+      const keys = Object.keys(changes);
+      if (keys.length === 1 && keys[0] === STORAGE_KEYS.WIDGET_COLLAPSED) return;
       void refreshProfileAndStep();
     });
   }

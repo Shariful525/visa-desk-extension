@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "package:store": "tsc --noEmit && vite build --mode store && node scripts/package-store.mjs",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview"
   },

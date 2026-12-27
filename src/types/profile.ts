@@ -567,7 +567,7 @@ export const PROFILE_FIELD_CATALOG: ProfileFieldDescriptor[] = [
   // G. Profession
   { key: 'occupation', label: 'Present Occupation', group: 'G. Profession', placeholder: 'BUSINESS / SERVICE / STUDENT' },
   { key: 'occupationOther', label: 'Occupation (If Others)', group: 'G. Profession' },
-  { key: 'occ_flag', label: 'Occupation Flag', group: 'G. Profession' },
+  { key: 'occ_flag', label: 'Occupation Details Of (Father/Mother/Spouse, blank = self)', group: 'G. Profession' },
   { key: 'empdesignation', label: 'Designation', group: 'G. Profession' },
   { key: 'empname', label: 'Employer / Business Name', group: 'G. Profession' },
   { key: 'empaddress', label: 'Employer Address', group: 'G. Profession' },

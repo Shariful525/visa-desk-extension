@@ -590,6 +590,8 @@ export const FORM_SELECTORS = {
         fieldKey: 'other_passport',
         label: 'Any Other Valid Passport?',
         selectors: [
+          'input[type="radio"][name="appl.oth_ppt"]',
+          'input[type="radio"][name="oth_ppt"]',
           'input[name="other_passport"]',
           'input[name="other_ppt"]',
           'input[name="appl.other_ppt"]',
@@ -1097,10 +1099,15 @@ export const FORM_SELECTORS = {
       },
       occ_flag: {
         fieldKey: 'occ_flag',
-        label: 'Occupation Flag',
-        selectors: ['input[name="occ_flag"]', '#occ_flag'],
+        label: 'Occupation Details Of (Father/Mother/Spouse)',
+        selectors: [
+          'select#occ_flag',
+          'select[name="occ_flag"]',
+          'select[name="appl.occ_flag"]',
+          'input[type="radio"][name="occ_flag"]',
+        ],
         type: 'radio',
-        booleanValues: { trueValue: 'Y', falseValue: 'N' },
+        waitAfterMs: 500,
       },
       empdesignation: {
         fieldKey: 'empdesignation',
@@ -1227,6 +1234,9 @@ export const FORM_SELECTORS = {
       '#saarc_flag1',
       'input[name="prev_visit_india"]',
       'input[name="old_visa_flag"]',
+      '#visa_serreq_id_135',
+      '#visa_serreq_id_129',
+      '#visa_serreq_id_124',
     ],
     fields: {
       duration: {
@@ -1325,25 +1335,42 @@ export const FORM_SELECTORS = {
       medical_cert_no: {
         fieldKey: 'medical_cert_no',
         label: 'Medical Certificate No.',
-        selectors: ['#medical_cert_no', 'input[name="medical_cert_no"]'],
+        selectors: [
+          '#visa_serreq_id_124',
+          '[name="visa_serreq_id_124"]',
+          '#medical_cert_no',
+          'input[name="medical_cert_no"]',
+        ],
         type: 'text',
       },
       hsptNameMsn: {
         fieldKey: 'hsptNameMsn',
         label: 'Home Hospital Name',
-        selectors: ['#hsptNameMsn', 'input[name="hsptNameMsn"]'],
+        selectors: [
+          '#visa_serreq_id_130',
+          '[name="visa_serreq_id_130"]',
+          '#hsptNameMsn',
+          'input[name="hsptNameMsn"]',
+        ],
         type: 'text',
       },
       hsptAddMsn: {
         fieldKey: 'hsptAddMsn',
         label: 'Home Hospital Address',
-        selectors: ['#hsptAddMsn', 'input[name="hsptAddMsn"]'],
+        selectors: [
+          '#visa_serreq_id_131',
+          '[name="visa_serreq_id_131"]',
+          '#hsptAddMsn',
+          'input[name="hsptAddMsn"]',
+        ],
         type: 'text',
       },
       docNameMsn: {
         fieldKey: 'docNameMsn',
         label: 'Home Doctor Name',
         selectors: [
+          '#visa_serreq_id_132',
+          '[name="visa_serreq_id_132"]',
           '#docNameMsn',
           '#hospital_home_name',
           'input[name="docNameMsn"]',
@@ -1354,19 +1381,31 @@ export const FORM_SELECTORS = {
       phMsn: {
         fieldKey: 'phMsn',
         label: 'Home Hospital Phone',
-        selectors: ['#phMsn', 'input[name="phMsn"]'],
+        selectors: [
+          '#visa_serreq_id_133',
+          '[name="visa_serreq_id_133"]',
+          '#phMsn',
+          'input[name="phMsn"]',
+        ],
         type: 'text',
       },
       emailMsn: {
         fieldKey: 'emailMsn',
         label: 'Home Hospital Email',
-        selectors: ['#emailMsn', 'input[name="emailMsn"]'],
+        selectors: [
+          '#visa_serreq_id_134',
+          '[name="visa_serreq_id_134"]',
+          '#emailMsn',
+          'input[name="emailMsn"]',
+        ],
         type: 'text',
       },
       hsptNameInd: {
         fieldKey: 'hsptNameInd',
         label: 'India Hospital Name',
         selectors: [
+          '#visa_serreq_id_125',
+          '[name="visa_serreq_id_125"]',
           '#hsptNameInd',
           '#hospital_ind_name',
           'input[name="hsptNameInd"]',
@@ -1378,6 +1417,8 @@ export const FORM_SELECTORS = {
         fieldKey: 'hsptAddInd',
         label: 'India Hospital Address',
         selectors: [
+          '#visa_serreq_id_126',
+          '[name="visa_serreq_id_126"]',
           '#hsptAddInd',
           '#hospital_ind_addr',
           'input[name="hsptAddInd"]',
@@ -1388,13 +1429,20 @@ export const FORM_SELECTORS = {
       docNameInd: {
         fieldKey: 'docNameInd',
         label: 'India Doctor Name',
-        selectors: ['#docNameInd', 'input[name="docNameInd"]'],
+        selectors: [
+          '#visa_serreq_id_127',
+          '[name="visa_serreq_id_127"]',
+          '#docNameInd',
+          'input[name="docNameInd"]',
+        ],
         type: 'text',
       },
       phInd: {
         fieldKey: 'phInd',
         label: 'India Hospital Phone',
         selectors: [
+          '#visa_serreq_id_128',
+          '[name="visa_serreq_id_128"]',
           '#phInd',
           '#hospital_ind_phone',
           'input[name="phInd"]',
@@ -1405,7 +1453,12 @@ export const FORM_SELECTORS = {
       emailInd: {
         fieldKey: 'emailInd',
         label: 'India Hospital Email',
-        selectors: ['#emailInd', 'input[name="emailInd"]'],
+        selectors: [
+          '#visa_serreq_id_129',
+          '[name="visa_serreq_id_129"]',
+          '#emailInd',
+          'input[name="emailInd"]',
+        ],
         type: 'text',
       },
       business_company_ind: {
@@ -1519,6 +1572,8 @@ export const FORM_SELECTORS = {
         fieldKey: 'illness',
         label: 'Nature of Illness',
         selectors: [
+          '#visa_serreq_id_135',
+          '[name="visa_serreq_id_135"]',
           '#illness',
           'input[name="illness"]',
           'textarea[name="illness"]',

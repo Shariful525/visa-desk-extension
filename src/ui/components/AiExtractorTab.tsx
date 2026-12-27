@@ -10,6 +10,7 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
+import { PASSPORT_AI_ENABLED } from '../../utils/buildFlags';
 import { STEP_LABELS } from '../../content/selectors';
 import {
   AutofillResult,
@@ -153,7 +154,7 @@ export const AiExtractorTab: React.FC<AiExtractorTabProps> = ({
       )}
 
       {/* Separated BGD Webfile & Passport Uploads */}
-      <div className="grid grid-cols-2 gap-2.5">
+      <div className={PASSPORT_AI_ENABLED ? 'grid grid-cols-2 gap-2.5' : 'grid gap-2'}>
         {/* BGD Webfile PDF Upload */}
         <div
           data-upload-card="bgd"
@@ -210,6 +211,7 @@ export const AiExtractorTab: React.FC<AiExtractorTabProps> = ({
         </div>
 
         {/* Passport Upload */}
+        {PASSPORT_AI_ENABLED && (
         <div
           data-upload-card="passport"
           onDragOver={(e) => {
@@ -263,6 +265,7 @@ export const AiExtractorTab: React.FC<AiExtractorTabProps> = ({
             </>
           )}
         </div>
+        )}
       </div>
 
       {selectedFile && !loadingKind && (

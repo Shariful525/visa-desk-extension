@@ -178,7 +178,8 @@ export function extractImageRectsFromPdfCoords(
  */
 export function chooseBestPdfPhotoCropRect(
   pdfImageRects: NormalizedRect[],
-  geminiBox?: PhotoBoundingBox
+  geminiBox?: PhotoBoundingBox,
+  pageHeightToWidth = 842 / 595
 ): NormalizedRect | undefined {
   if (geminiBox) {
     const target: NormalizedRect = {
@@ -224,6 +225,15 @@ export function chooseBestPdfPhotoCropRect(
   }
   if (topRightPortrait.length > 1) {
     return [...topRightPortrait].sort((a, b) => boxArea(b) - boxArea(a))[0];
+  }
+
+  // BGD Webfile: square 2x2 photo at the top left, below the (taller than wide) emblem
+  const squarePhotos = pdfImageRects.filter((r) => {
+    const aspect = (r.xmax - r.xmin) / ((r.ymax - r.ymin) * pageHeightToWidth);
+    return r.ymin <= 420 && r.xmax - r.xmin <= 420 && aspect >= 0.85 && aspect <= 1.18;
+  });
+  if (squarePhotos.length > 0) {
+    return squarePhotos.sort((a, b) => boxArea(b) - boxArea(a))[0];
   }
 
   return undefined;
@@ -466,7 +476,11 @@ async function extractPhotoCropCanvasFromLoadedPdf(
       pageCanvas.height
     );
 
-    const bestRect = chooseBestPdfPhotoCropRect(pdfImageRects, photoBox);
+    const bestRect = chooseBestPdfPhotoCropRect(
+      pdfImageRects,
+      photoBox,
+      pageCanvas.height / pageCanvas.width
+    );
     if (!bestRect) return undefined;
 
     return cropCanvasByRect(pageCanvas, bestRect) ?? undefined;

@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertCircle, CheckCircle2, Settings } from 'lucide-react';
+import { PASSPORT_AI_ENABLED } from '../../utils/buildFlags';
 
 interface SettingsTabProps {
   hasEnvApiKey: boolean;
@@ -15,6 +16,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({ hasEnvApiKey }) => {
         </div>
 
         <div className="divide-y divide-slate-100 text-xs">
+          {PASSPORT_AI_ENABLED && (
           <div className="flex items-center justify-between py-2">
             <span className="font-medium text-slate-600">AI Service</span>
             {hasEnvApiKey ? (
@@ -29,11 +31,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({ hasEnvApiKey }) => {
               </span>
             )}
           </div>
+          )}
 
           <div className="flex items-center justify-between py-2">
             <span className="font-medium text-slate-600">PDF Parser</span>
             <span className="rounded-sm border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
-              Offline + AI Fallback
+              {PASSPORT_AI_ENABLED ? 'Offline + AI Fallback' : 'On this device'}
             </span>
           </div>
 

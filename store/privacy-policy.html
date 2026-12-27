@@ -87,116 +87,33 @@
   </head>
   <body>
     <main>
-      <span class="badge">VisaDesk v1.0.0</span>
       <h1>Privacy Policy for VisaDesk</h1>
-      <p class="meta">Effective Date: November 11, 2026</p>
-
-      <p>
-        <strong>VisaDesk — Smart Visa &amp; IVAC Autofill</strong> ("VisaDesk",
-        "the Extension") is a browser productivity tool designed to help users
-        extract applicant details from their own documents and autofill Indian
-        Visa and IVAC web application forms.
-      </p>
-
-      <div class="notice">
-        <strong>Independent Tool Disclaimer:</strong> VisaDesk is an independent
-        utility and is not affiliated with, endorsed by, or connected to the
-        Government of India, High Commission of India, IVAC Bangladesh, or any
-        government portal.
-      </div>
-
-      <h2>1. Data We Process</h2>
-      <p>
-        To provide form autofill functionality, VisaDesk processes applicant
-        information that you choose to enter, import, or upload from your own
-        files (such as Bangladesh Visa Webfile PDFs, passport bio pages, or
-        compatible JSON profile backups), including:
-      </p>
+      <p class="meta">Effective date: December 27, 2026</p>
+      <h2>Who we are</h2>
+      <p>VisaDesk is a browser extension that fills Indian Visa and IVAC web forms with applicant details you give it. It is an independent tool. It is not affiliated with, endorsed by, or connected to the Government of India, the High Commission of India, IVAC Bangladesh, or any other government body.</p>
+      <h2>Information VisaDesk handles</h2>
+      <p>VisaDesk handles only what you type, import, or upload:</p>
       <ul>
-        <li>
-          Personal &amp; family details (full name, date of birth, place of
-          birth, parents' and spouse names, marital status, education,
-          occupation).
-        </li>
-        <li>
-          Travel document &amp; contact details (passport number, issue/expiry
-          dates, address, email address, phone number, reference details).
-        </li>
-        <li>Applicant portrait photo (cropped to 2×2 JPEG for form upload).</li>
-        <li>
-          Custom form field CSS selectors saved via Selector Mapper mode.
-        </li>
+        <li>Personal and family details, such as names, date and place of birth, occupation and marital status</li>
+        <li>Passport, address, phone, email, travel and reference details</li>
+        <li>Medical visa details, such as hospital, doctor and nature of illness, when your Webfile includes them</li>
+        <li>The applicant photo and, if you attach one, a copy of the passport PDF</li>
+        <li>Application IDs shown on the visa website, and form settings you save</li>
       </ul>
-
-      <h2>2. How Data Is Stored</h2>
-      <ul>
-        <li>
-          All applicant profiles, normalized photos, Webfile IDs, and custom
-          selector mappings are stored
-          <strong>locally on your device</strong> using the Chrome Extension
-          <code>chrome.storage.local</code> API.
-        </li>
-        <li>
-          VisaDesk does <strong>not</strong> operate an external database, does
-          not sync profiles to third-party servers, and does not sell, rent, or
-          monetize user data.
-        </li>
-      </ul>
-
-      <h2>3. Local Parsing vs. AI Document Extraction</h2>
-      <ul>
-        <li>
-          <strong>Digital Webfile PDFs:</strong> Text-selectable Bangladesh Visa
-          Webfile PDFs are parsed <strong>100% locally in your browser</strong>
-          without sending the file to any external server.
-        </li>
-        <li>
-          <strong>Passport Photos &amp; Scanned PDFs:</strong> When you upload
-          an image or scanned PDF that requires optical/AI extraction, the file
-          you selected is sent over HTTPS strictly for the purpose of returning
-          structured form fields to your browser (using Google Gemini API). It is
-          never sent unless you explicitly upload a document for extraction.
-        </li>
-      </ul>
-
-      <h2>4. Website Access &amp; Limited Use</h2>
-      <p>
-        VisaDesk only accesses DOM elements on the supported visa and payment
-        domains declared in the extension manifest
-        (<code>indianvisa-bangladesh.nic.in</code>,
-        <code>indianvisaonline.gov.in</code>, and <code>ivacbd.com</code>) when
-        you interact with the page or trigger autofill. VisaDesk does not track
-        browsing history, run analytics trackers, or display advertisements.
-      </p>
-      <p>
-        The use of information received from Google APIs and browser permissions
-        adheres to the
-        <a
-          href="https://developer.chrome.com/docs/webstore/program-policies/limited-use/"
-          target="_blank"
-          rel="noopener noreferrer"
-          >Chrome Web Store User Data Policy</a
-        >, including the Limited Use requirements.
-      </p>
-
-      <h2>5. Your Control &amp; Data Deletion</h2>
-      <ul>
-        <li>
-          You can view, edit, export, or delete any saved applicant profile at
-          any time inside the Extension UI or Field Editor.
-        </li>
-        <li>
-          Uninstalling VisaDesk from Chrome permanently removes all locally
-          stored extension data from <code>chrome.storage.local</code>.
-        </li>
-      </ul>
-
-      <h2>6. Contact</h2>
-      <p>
-        For privacy questions or data inquiries, contact the developer at:
-        <strong>[REPLACE_WITH_YOUR_SUPPORT_EMAIL]</strong>
-      </p>
+      <h2>Where it is kept</h2>
+      <p>Everything is stored on your own computer, in Chrome's extension storage. It is not encrypted by VisaDesk, so protect your computer with a password and avoid shared computers.</p>
+      <p>BGD Webfile PDFs are read on your computer. VisaDesk does not upload your documents or details to us or to any AI, analytics or advertising service. We do not operate a server that receives them.</p>
+      <h2>When it leaves your computer</h2>
+      <p>VisaDesk enters the details into forms on the supported websites: indianvisa-bangladesh.nic.in, indianvisaonline.gov.in and ivacbd.com. Those websites receive the details when you submit or upload to them, and their own privacy policies apply. If you export a file, you decide where it goes.</p>
+      <h2>Automatic answers</h2>
+      <p>On the additional questions page, VisaDesk can select "No" for each question and tick the declaration box automatically. It does not submit the page. You must check every answer and correct any that is not true before you continue.</p>
+      <h2>Sharing and limited use</h2>
+      <p>We do not sell or share your information, or use it for advertising or credit decisions. VisaDesk's use of information follows the Chrome Web Store User Data Policy, including the Limited Use requirements.</p>
+      <h2>Deleting your information</h2>
+      <p>Remove an applicant at any time in the extension. Uninstalling VisaDesk deletes everything it has stored in Chrome. Files you exported stay where you saved them.</p>
+      <h2>Changes and contact</h2>
+      <p>If this policy changes, we will update this page and its date.</p>
+      <p>Contact: www.quicktravels@gmail.com</p>
     </main>
   </body>
 </html>
-

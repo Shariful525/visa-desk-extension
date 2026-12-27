@@ -6,6 +6,7 @@ import {
 } from './photoExtractor';
 import { sanitizeExtractedPartial } from './geminiExtractor';
 import { inferIndianStateAndDistrictFromTexts } from './placeOfStay';
+import { readStandardWebfile, WebfileTextRow } from './webfileLayout';
 
 interface PdfCell {
   text: string;
@@ -86,7 +87,7 @@ function detectSectionFromText(text: string): PdfSection | null {
   if (/^mother'?s?\s+details$|^mother'?s?$/.test(norm)) return 'mother';
   if (/^spouse'?s?\s+details$|^spouse'?s?$/.test(norm)) return 'spouse';
   if (/profession\s*\/?\s*occupation|occupation details/.test(norm)) return 'profession';
-  if (/other valid passport|any other valid passport/.test(norm)) return 'other_passport';
+  if (/other valid passport|any other passport\/identity/.test(norm)) return 'other_passport';
   if (/^passport details/.test(norm)) return 'passport';
   if (/address at place of stay|place of stay\s*\/\s*hotel|address of place of stay/.test(norm)) return 'stay_hotel';
   if (
@@ -239,7 +240,7 @@ function mapExplicitOrContextualLabel(
 
   // Explicit Passport fields
   if (/other.*passport.*no|other.*ppt.*no/.test(label)) return 'other_ppt_no';
-  if (/any other valid passport/.test(label)) return 'other_passport';
+  if (/any other (?:valid )?passport/.test(label)) return 'other_passport';
   if (/dependent.*passport/.test(label)) return 'dependent_pptno';
   if (/dependent.*name|patient name/.test(label)) return 'dependent_name';
   if (/dependent.*dob|dependent.*birth/.test(label)) return 'dependent_dob';
@@ -481,9 +482,12 @@ function splitInlineLabelValue(
 
 async function extractPdfRows(pdf: pdfjsLib.PDFDocumentProxy): Promise<{
   rows: PdfRow[];
+  textRows: WebfileTextRow[];
   rawText: string;
 }> {
   const allRows: PdfRow[] = [];
+  const textRows: WebfileTextRow[] = [];
+  const rotatedText: string[] = [];
   const rawLines: string[] = [];
 
   for (let pageNum = 1; pageNum <= pdf.numPages; pageNum += 1) {
@@ -503,6 +507,11 @@ async function extractPdfRows(pdf: pdfjsLib.PDFDocumentProxy): Promise<{
       const tokens: WordToken[] = [];
       for (const item of textContent.items) {
         if (!('str' in item) || !item.str || !item.str.trim()) continue;
+        // Vertical margin text ("Application Id : ...") would otherwise merge into table rows
+        if (Math.abs(item.transform[1]) > Math.abs(item.transform[0])) {
+          rotatedText.push(item.str.trim());
+          continue;
+        }
         const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
         const x = tx[4];
         const y = tx[5];
@@ -525,6 +534,11 @@ async function extractPdfRows(pdf: pdfjsLib.PDFDocumentProxy): Promise<{
 
       for (const group of lineGroups) {
         group.sort((a, b) => a.x - b.x);
+        textRows.push({
+          pageNum,
+          y: group[0].y,
+          items: group.map((tok) => ({ text: tok.str.trim(), x: tok.x })),
+        });
         const cells: PdfCell[] = [];
         for (const tok of group) {
           const lastCell = cells[cells.length - 1];
@@ -560,7 +574,11 @@ async function extractPdfRows(pdf: pdfjsLib.PDFDocumentProxy): Promise<{
     }
   }
 
-  return { rows: allRows, rawText: rawLines.join('\n') };
+  return {
+    rows: allRows,
+    textRows,
+    rawText: [...rawLines, ...rotatedText].join('\n'),
+  };
 }
 
 function extractWebfileFromRawText(rawText: string, fm: Record<string, string>): void {
@@ -871,7 +889,7 @@ export async function tryParseWebfilePdfLocally(
   try {
     const pdf = await loadingTask.promise;
     try {
-      const { rows, rawText } = await extractPdfRows(pdf);
+      const { rows, textRows, rawText } = await extractPdfRows(pdf);
 
       if (rawText.trim().length < 120) {
         return null; // Scanned / image-only PDF
@@ -1002,11 +1020,7 @@ export async function tryParseWebfilePdfLocally(
         }
 
         // I. Details of Two Reference Table: [Label] | In India | In BANGLADESH
-        if (
-          currentSection === 'ref_india' ||
-          currentSection === 'ref_home' ||
-          /in india.*in (?:bangladesh|home)/i.test(rawText)
-        ) {
+        if (currentSection === 'ref_india' || currentSection === 'ref_home') {
           if (firstCellClean === 'name' && row.cells.length >= 2) {
             assignIfEmpty(fm, 'nameofsponsor_ind', row.cells[1].text);
             if (row.cells[2]) assignIfEmpty(fm, 'nameofsponsor_msn', row.cells[2].text);
@@ -1389,6 +1403,9 @@ export async function tryParseWebfilePdfLocally(
 
       // Fill any remaining fields from full document text
       extractWebfileFromRawText(rawText, fm);
+
+      // The standard A-K form is read by table position and overrides the guesses above
+      Object.assign(fm, readStandardWebfile(textRows) ?? {});
 
       // Derive mission_code from Webfile ID prefix if not explicitly extracted
       if (!fm.mission_code && webFileNumber) {

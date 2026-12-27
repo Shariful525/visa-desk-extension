@@ -329,7 +329,7 @@ const SECTION_FIELDS: Record<
     fields: [
       { key: 'occupation', label: 'Present Occupation', placeholder: 'BUSINESS / SERVICE / STUDENT', uppercase: true },
       { key: 'occupationOther', label: 'Occupation (If Others)', uppercase: true },
-      { key: 'occ_flag', label: 'Occupation Flag', uppercase: true },
+      { key: 'occ_flag', label: 'Occupation Details Of', placeholder: 'FATHER / MOTHER / SPOUSE (blank = self)', uppercase: true },
       { key: 'empname', label: 'Employer / Business Name', uppercase: true },
       { key: 'empdesignation', label: 'Designation', uppercase: true },
       { key: 'empphone', label: 'Employer Phone' },
